@@ -17,24 +17,9 @@
 
 予測がそのまま使われる割合を把握し、異常波形の特定と改善につなげる。
 
-```mermaid
-gantt
- title 全体スケジュール（仮の開始日・工数例）
- dateFormat YYYY-MM-DD
- axisFormat %m/%d
- section Task 1
- SQL設計 :a, 2027-01-04, 4d
- 断面蓄積 :b, after a, 2d
- 可視化・確認 :c, after b, 8d
- section Task 2
- 予測誤差の先行分析 :d, 2027-01-11, 14d
- 業務違和感 :e, after c, 7d
- 異常分類・影響範囲 :f, after e d, 14d
- section Task 3
- 要因検証・改善案 :g, after f, 14d
-```
+![工数見積もり（所要日数）](figures/v2-effort-schedule.svg)
 
-日程は公開用の仮例（暦日）。稼働日・休暇・依存関係を確認後に確定。
+所要日数のみ表示。Task 2の計画値分析では紐づくCPP波形も特定する。異常パターン定義・影響範囲特定の具体的な作業は直前タスクの成果次第。Task 3の要因検証の工数は未定。
 
 <a name="v2-2"></a>
 
