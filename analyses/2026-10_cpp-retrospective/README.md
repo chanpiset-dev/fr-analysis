@@ -19,3 +19,7 @@
 
 - [統合・批判的レビュー](docs/integrated-review.md)
 - [合成波形パターン図](docs/figures/waveform-patterns.svg)
+
+- [波形評価指標の合成データ検証](docs/waveform-metric-validation.md)
+
+文書方針：各Markdown内で使用する記号・指標・表・図の意味をその場で定義し、他文書の参照を必須にしない。
