@@ -6,3 +6,7 @@
 - 成果物: [分析設計](docs/analysis-design.md)
 
 公開版では組織固有の業務仕様、データソース、実績値、内部資料を省略しています。具体的な評価条件は対象システムの仕様確認後に決定します。
+
+## CPP具体設計
+- [具体的な分析設計](docs/cpp-analysis-design.md)
+- [使用予定データ・結合要件](docs/data-requirements.md)
