@@ -16,3 +16,6 @@
 - [Task 2 — 異常波形の詳細分析設計](docs/task-02-waveform-analysis.md)
 
 - [Task 3 — 要因検証・改善策の詳細設計](docs/task-03-root-cause-and-improvement.md)
+
+- [統合・批判的レビュー](docs/integrated-review.md)
+- [合成波形パターン図](docs/figures/waveform-patterns.svg)
