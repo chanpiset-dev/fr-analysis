@@ -75,3 +75,29 @@ flowchart TD
  G -->|適合| H[採用候補]
  G -->|不適合または不明| I[見送り・再検証]
 ```
+
+
+## 9. 改善効果の可視化サンプル
+
+すべて合成例。全体構成比誤差Lは予測と実績の週構成比絶対差の合計（0〜2）。差d＝基準L−改善案L、正なら改善。
+
+![improvement-waveform](figures/improvement-waveform.svg)
+
+別の1系列。各8週構成比は合計100%。基準L=0.52、改善案L=0.14。初週過大を抑えた例であり実モデルの効果ではない。
+
+![improvement-paired-loss](figures/improvement-paired-loss.svg)
+
+3系列の基準損失0.4,0.3,0.1、改善案0.2,0.2,0.4。
+
+![improvement-differences](figures/improvement-differences.svg)
+
+差は+0.2,+0.1,−0.3。改善2/3、悪化1/3、平均差0。
+
+![improvement-segments](figures/improvement-segments.svg)
+
+AはTS1・TS2、BはTS3。Aの平均改善0.15、Bは−0.3。全体改善割合だけで重要群の悪化を隠さない。
+
+![improvement-sensitivity](figures/improvement-sensitivity.svg)
+
+TS1・TS2の重みを1としTS3の重みを0.5,1,2,4に変更。加重平均損失＝重み付き損失合計/重み合計。TS3の重みが1を超えると改善案が悪化する。重みは事前定義する。
+
