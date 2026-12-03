@@ -30,3 +30,26 @@ D01–D07は元資料に記載のデータ種別。D08–D09は分析上必要�
 | anomaly_summary | 二軸分類、判定不能、影響範囲 |
 
 TVFは断面ごとに取得して中間保存する方針。実装前に権限、取得可能期間、更新頻度、保存場所を確認する。結合前後の件数・数量、重複、未結合、欠測、時点整合、補正仕様を監査する。SQL実行・スキーマ確認は未実施。
+
+## 詳細設計で追加した論理テーブル
+
+| 名称 | 用途 |
+|---|---|
+| usage_summary | Task 1集計 |
+| business_review | 違和感判定台帳 |
+| waveform_metrics | 波形指標 |
+| pattern_labels | 多重異常ラベル |
+| hypothesis_registry | 仮説・反証条件 |
+| experiment_manifest | 実験条件・版 |
+| paired_evaluation | 対象別比較 |
+| decision_log | 判断根拠 |
+
+```mermaid
+flowchart LR
+ S[販売集約] --- P[計画集約]
+ P --- U[単品]
+ L[計画履歴] --> S
+ F[CPP・補正実績] --> P
+ O[発注] --> U
+```
+対応多重度は未確定。
