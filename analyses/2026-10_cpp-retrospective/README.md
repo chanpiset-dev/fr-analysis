@@ -23,3 +23,7 @@
 - [波形評価指標の合成データ検証](docs/waveform-metric-validation.md)
 
 文書方針：各Markdown内で使用する記号・指標・表・図の意味をその場で定義し、他文書の参照を必須にしない。
+
+
+- [指標間関係・多重分類・閾値感度](docs/waveform-metric-validation.md#指標間関係異常分類閾値感度の可視化)
+
