@@ -1,0 +1,19 @@
+# Local and non-public material
+.env
+.env.*
+!.env.example
+private/
+internal/
+data/
+references/
+outputs/
+*.csv
+*.parquet
+*.xlsx
+*.pdf
+*.zip
+*.ipynb
+*.sql
+.DS_Store
+__pycache__/
+.ipynb_checkpoints/
