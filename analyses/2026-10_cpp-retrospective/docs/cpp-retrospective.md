@@ -1,539 +1,404 @@
-# CPP振り返り分析 — 統合分析設計書
+# CPP振り返り分析 — 統合分析設計書 V2（公開用一般化版）
 
-**メイン資料：この文書だけで分析の全体像・方法・図表・判断条件を理解できる。** 全図は合成例。実データ未検証。内部物理名は掲載しない。
+実データ未検証。数値・日程・判定パラメータは説明用の合成例。実際の業務仕様・対象期間・物理名・内部資料は公開しない。
 
 ## 目次
+- [1. 背景・スケジュール](#v2-1)
+- [2. 全体フロー](#v2-2)
+- [3. Task 1：活用率](#v2-3)
+- [4. データ処理・SQL](#v2-4)
+- [5. 可視化・確認](#v2-5)
+- [6. Task 2・3](#v2-6)
+- [7. 実装前確認](#v2-7)
 
-- [1. 背景・目的と全体フロー](#cpp-section-1)
-- [2. Task 1 — 活用状況](#cpp-section-2)
-- [3. Task 2 — 異常波形と影響範囲](#cpp-section-3)
-- [4. Task 3 — 要因検証・改善策](#cpp-section-4)
-- [5. 必要データ・結合関係](#cpp-section-5)
-- [6. 実施計画・判断条件](#cpp-section-6)
-- [付録：再現用の合成入力数量（週1〜8）](#cpp-section-7)
+<a name="v2-1"></a>
 
-<a name="cpp-section-1"></a>
+## 1. 背景・スケジュール
 
-## 1. 背景・目的と全体フロー
+予測がそのまま使われる割合を把握し、異常波形の特定と改善につなげる。
 
-CPP（本分析対象の販売予測）の利用実態、波形異常、改善候補を明らかにする。意志入れとは業務による計画調整。利用・調整・違和感・誤差・損失は別概念。断面は計画取得時点、対象週は販売対象週。
+```mermaid
+gantt
+ title 全体スケジュール（仮の開始日・工数例）
+ dateFormat YYYY-MM-DD
+ axisFormat %m/%d
+ section Task 1
+ SQL設計 :a, 2027-01-04, 4d
+ 断面蓄積 :b, after a, 2d
+ 可視化・確認 :c, after b, 8d
+ section Task 2
+ 予測誤差の先行分析 :d, 2027-01-11, 14d
+ 業務違和感 :e, after c, 7d
+ 異常分類・影響範囲 :f, after e d, 14d
+ section Task 3
+ 要因検証・改善案 :g, after f, 14d
+```
 
-| Task | 問い | 評価単位 | 成果物 |
-|---|---|---|---|
-| 1 | 利用・意志入れの状況はどう変化するか | 販売集約×断面 | 判定台帳、断面・属性・発注前後集計 |
-| 2A | 業務上の違和感は何か | 販売集約×固定断面 | 根拠付き違和感台帳 |
-| 2B | CPP波形のどこが実績と異なるか | 計画集約×固定断面 | 波形指標、多重ラベル、代表例・反例 |
-| 2C | 異常の影響範囲はどこか | 検証済み共通粒度 | 象限、件数率、数量加重率 |
-| 3 | 何が異常を説明し、どの変更が有効か | 比較可能な系列 | 仮説台帳、対照実験、判断記録 |
+日程は公開用の仮例（暦日）。稼働日・休暇・依存関係を確認後に確定。
 
-### 実行フロー
+<a name="v2-2"></a>
+
+## 2. 全体フロー
+
 ```mermaid
 flowchart TD
- A[業務定義・データ契約] --> B[断面保存・対応関係監査]
- B --> C[Task 1 利用と意志入れ]
- B --> D[Task 2B CPP予実評価]
- C --> E[Task 2A 独立した違和感判定]
- D --> F{共通粒度で比較可能か}
- E --> F
- F -->|可能| G[Task 2C 象限・影響範囲]
- F -->|不可| H[粒度別報告・統合保留]
- G --> I[Task 3 評価仕様と要因検証]
- H --> I
- I --> J[対照実験・独立再評価]
- J --> K{主指標・重要群・運用条件}
- K -->|適合| L[採用または限定適用候補]
- K -->|不適合・不明| M[見送り・再検証]
- M --> I
+ A[断面別の計画取得] --> B[Task 1 活用率]
+ B --> C[Task 2-i 意思入れ箇所・業務違和感]
+ D[Task 2-ii CPP予実誤差] --> E[Task 2-iii 異常分類・影響範囲]
+ C --> E
+ E --> F[Task 3 要因検証・改善策]
 ```
 
-<a name="cpp-section-2"></a>
+Task 2-ii は並行着手可能。Task 1 は販売集約、Task 2-ii は計画集約を直接評価する。
 
-## 2. Task 1 — 活用状況
+<a name="v2-3"></a>
 
-### 2.1 分析対象・集計単位
+## 3. Task 1：活用率
 
-- 対象：対象シーズンの分析条件を満たす販売集約（事業別）。
-- 元データ：事業 × 販売集約 × 断面日 × 対象週。
-- 評価単位：事業 × 販売集約 × 断面日。週行数を集約件数としない。
-- 対象週は業務仕様確認後に固定。
+**意思入れなし＝活用あり（本分析の操作的定義）。** 自動調整・限定売変を除いた人手調整の推定であり、利用ログによる直接測定ではない。
 
-| 記号 | 意味 |
+- 対象：CPP波形が連携された販売集約。事業・年・シーズン別。
+- 断面：プレ〜インの週次（月曜）計画取得時点。
+- 対象週：各集約の販売開始週〜販売終了週（両端含む）。
+- 断面日と対象週は異なる。発注週は発注日を月曜始まりに変換。
+
+### 3.1 週別判定（OR）
+
+```mermaid
+flowchart TD
+ A[販売集約の対象週] --> B{条件1 OR 条件2 OR 条件3}
+ B -->|一つでも真| C[意思入れなし]
+ B -->|全て偽| D[意思入れあり]
+ B -->|真なし・不明あり| E[判定不能]
+```
+
+| 条件 | 意味 |
 |---|---|
-| $d$ | 断面日 |
-| $i$ | 販売集約 |
-| $t$ | 対象週 |
-| $U_d$ | 分析対象全体 |
-| $O_d$ | 観測できた対象 |
-| $K_d$ | 意志入れを判定できた対象 |
+| 1 | 指数が許容範囲内 |
+| 2 | 同一指数が所定週数以上連続 |
+| 3 | 限定または売変週 |
 
-$K_d \subseteq O_d \subseteq U_d$。正式な対象一覧がなければ観測対象のみの率と明記。断面未取得と計画なしは区別する。
+判定パラメータは設定テーブルで管理。以下の合成例では許容範囲 (0.9, 1.1)、連続3週、限定・売変フラグを仮定する。境界値は範囲外。連続判定は同一断面・集約の連続する対象週全体に適用し、欠測週で途切れる。
 
-### 2.2 指標
+| 週 | 指数 | 限定 | 判定理由 | 意思入れ |
+|---|---:|---|---|---|
+| 1 | 1.00 | なし | 許容範囲 | なし |
+| 2 | 1.04 | なし | 許容範囲 | なし |
+| 3〜5 | 1.25 | なし | 同一値3週 | なし |
+| 6 | 0.80 | なし | 全条件偽 | あり |
+| 7 | 1.35 | あり | 限定 | なし |
+| 8 | 1.00 | なし | 許容範囲 | なし |
 
-週別判定は指数の基準値・欠測・有効範囲を確認して定義する。
+意思入れ率 = 1/8 = 12.5%。限定・売変週も分母に含む。
 
-| 集約の判定 | 条件（提案） |
-|---|---|
-| 意志入れあり（1） | 対象週に一度でも確認済みの意志入れあり |
-| 意志入れなし（0） | 全必要週で意志入れなしを確認 |
-| 判定不能 | 一部不明、かつ意志入れ確認なし |
+### 3.2 集約判定
 
-週別割合も補助指標とする。
-
-```math
-R_d=\frac{\sum_{i\in K_d} A_{i,d}}{|K_d|},\qquad
-C_d=\frac{|K_d|}{|U_d|}.
-```
-| 記号 | 意味 |
-|---|---|
-| $A_{i,d}$ | 意志入れ判定（1あり、0なし） |
-| $R_d$ | 判定可能対象内の意志入れ率 |
-| $C_d$ | 全分析対象に対する判定可能率 |
-| $R_d^{\mathrm{all}}$ | 判定不能も含む全対象の意志入れ率 |
-| $a,m,n$ | 意志入れあり件数、判定不能件数、全対象件数 |
-
-分母ゼロは未定義。全対象の意志入れ率の範囲：
+販売集約 i の対象週数 N、意思入れあり週数 a、判定不能週数 m とする。
 
 ```math
-\frac{a}{n}\le R_d^{\mathrm{all}}\le\frac{a+m}{n},\qquad n>0.
+r_i=a/N,\qquad r_i^{upper}=(a+m)/N.
 ```
-**合成例：** 全対象100件、判定可能80件、意志入れあり32件。
 
-- 意志入れ率：32/80 = 40%
-- 判定可能率：80/100 = 80%
-- 全対象の意志入れ率の範囲：32〜52%
+閾値を h とする（初期例 h=0）。
 
-判定不能を「なし」にしない。利用率は独立した利用証拠がある場合のみ算出。
+- a/N > h：意思入れあり（活用なし）。
+- (a+m)/N ≤ h：意思入れなし（活用あり）。
+- その他：判定不能。N=0も判定不能。
+- 0%以上ではなく0%超を意思入れありとする。
 
-**数量加重率：** 非負の計画数量等を重みとし、判定可能対象の重み合計が正の場合に算出。修正後数量は修正の影響を含む。指数の大きさは尺度確認後に評価。
+### 3.3 4指標
 
-### 2.3 断面推移
+| 指標 | 分子 | 分母 |
+|---|---|---|
+| 件数 | 活用あり集約数 | CPP連携集約数 |
+| 数量 | 活用あり集約の計画数量 | 全CPP連携集約の計画数量 |
+| 件数・発注あり | 当週発注ありかつ活用あり集約数 | 当週発注あり集約数 |
+| 数量・発注あり | 当週発注ありかつ活用あり集約のオフィシャル計画数量 | 当週発注あり集約のオフィシャル計画数量 |
 
-- 各断面の全判定可能対象：対象構成の変化を含む。
-- 全比較断面で共通して分析条件を満たし判定可能な対象：同一対象の変化を確認。全対象に対する割合も報告。
-- 状態遷移：隣接断面の共通判定可能対象で新規・解除・維持を集計。欠測は遷移に含めない。
+発注ありの母集団もCPP連携集約に限定。数量は発注数量ではない。計画数量とオフィシャル計画数量は別列で保持し、取得元・期間を確認する。
 
-### 2.4 発注との関係
-
-- 発注ヘッダー・明細・属性マスタから有効な発注を抽出。
-- 単品 → 計画集約 → 販売集約の対応を確認。
-- 初回有効発注日を基準とする案と全イベント保持案を区別。
-- 取消・変更・状態・数量条件、相対週の境界・同日扱いを確認。
-- 未発注・対応不能・観測期間前発注は別区分。
-- 将来発注日による整列は事後分析。予測入力や因果効果とはしない。
-
-### 2.5 可視化
-
-すべて合成例。CPP活用率ではなく意志入れの記述例。判定可能内率＝意志入れあり/(意志入れあり＋意志入れなし)、判定可能率＝判定可能数/分析対象件数。
-
-![usage-snapshot-rates](figures/usage-snapshot-rates.svg)
-
-D1〜D4の判定可能内率40%,50%,60%,60%。固定20集約の意志入れあり件数7,9,11,10、率35%,45%,55%,50%。対象構成によって推移が異なる。
-
-![usage-coverage](figures/usage-coverage.svg)
-
-各断面100集約。意志入れあり/意志入れなし/判定不能は32/48/20、45/45/10、54/36/10、48/32/20。判定不能は意志入れなしにしない。
-
-![usage-order-relative](figures/usage-order-relative.svg)
-
-別の固定20集約の合成例。初回発注日との差を7日で割り切り下げた相対週−2〜2の意志入れあり件数5,7,10,11,9。同日は週0。因果効果ではない。
-
-![usage-segments](figures/usage-segments.svg)
-
-D1の判定可能80集約をA/B各40に分割。意志入れあり20/12。Aの意志入れあり対象の数量600・総数量1000、Bは200/1000。件数率と数量加重率は異なる。
-
-![usage-transitions](figures/usage-transitions.svg)
-
-D1→D2の固定20集約。意志入れなし維持9、新規4、解除2、意志入れ維持5。D1意志入れあり7、D2意志入れあり9。
-
-![usage-case-timeline](figures/usage-case-timeline.svg)
-
-個別例：元CPP数量100、計画数量100,120,120,110。状態0,1,1,1は別途確認済みと仮定。発注はD2とD3の間。数量差のみから状態を推定しない。
-
-
-### 意志入れ指数の分布
-
-![意志入れ指数の分布](figures/usage-index-distribution.svg)
-
-- 別の合成例：分析対象100集約の各1対象週を選択。
-- 指数の中立値を仮に0とした場合の区間別件数は、−0.2未満5、−0.2以上0未満11、0が48、0超0.2以下10、0.2超6、判定不能20。
-- 観測80件、非ゼロ32件。
-- 横軸は仮の指数区間、縦方向は件数。
-- 実際の指数の中立値・尺度・符号の意味は未確認であり、非ゼロを実務上の意志入れと確定しない。
-- 複数週の集約判定とも区別する。
-
-<a name="cpp-section-3"></a>
-
-## 3. Task 2 — 異常波形と影響範囲
-
-### 3.1 Task 2A — 業務違和感
-
-- 対象：意志入れあり・なしの両方。
-- 確認：調整前後の計画、調整時点、CPP波形、取得可能な理由。
-- 判定：違和感あり・なし・判定不能。正常な調整とCPP由来の疑いを分離。
-- 記録：判定者、根拠、確認日、断面、理由コード。
-- 計画と実績の比較は別分析候補（販売集約、欠品補正実績）。
-
-### 3.2 Task 2B — 評価対象と規格化
-
-- 評価単位：計画集約 × 固定予測断面。
-- 保存：予測生成時点、計画断面、対象週、実績取得版。
-- $W$：予測・実績の共通観測週。$E$：$W$ と業務評価期間の共通部分。
-- 予定評価週に対する観測率を報告。最低観測率は事前合意。
-- 欠測はゼロにしない。補正前後実績、補正順序・重複・負値・ゼロ分母を確認。
-
-週 t の非負予測数量 f(t)、補正実績数量 y(t)、非空の E と W、正の各分母について暫定主評価（案2）：
-```math
-p_W(t)=\frac{f(t)}{\sum_{s\in W}f(s)},\quad
-q_W(t)=\frac{y(t)}{\sum_{s\in W}y(s)},\quad
-D_{E,W}=\sum_{t\in E}|p_W(t)-q_W(t)|.
-```
-感度分析（案1）は分母を E に変更する。両方式は異なる対象を測る。案2は評価期間への配分量も反映する。案1は期間内形状のみ。実際の表示期間との一致を確認して主評価を確定する。
-```math
-\left|\sum_{t\in E}(p_W(t)-q_W(t))\right|\le D_{E,W}\le 2.
-```
-案1の分母がゼロの場合は未定義。数量予測がない場合、数量誤差は評価しない。
-
-### 指標の定義と解釈
-予測構成比を p(t)、実績構成比を q(t) とする。各系列の非負数量を全8週の正の合計で割る。初期 I={1}、実需期 J={4,5,6} は合成検証専用の仮定。平均は各区間の週平均。
+判定不能を分母から除外しない。対象集合 U、活用あり集合 Y、判定不能集合 M、非負重み w（件数なら1）について：
 
 ```math
-D=\sum_{t=1}^{8}|p(t)-q(t)|,\quad B=p(1)-q(1).
+L=\frac{\sum_{i\in Y}w_i}{\sum_{i\in U}w_i},\quad
+H=\frac{\sum_{i\in Y\cup M}w_i}{\sum_{i\in U}w_i}.
 ```
-D は全体構成比誤差（0〜2、小さいほど良い）。B は初週構成比の符号付き差（正は過大、負は過小）。例えば B=0.190 は19ポイント過大。
 
-```math
-G=(\bar p_J-p(1))-(\bar q_J-q(1)),\quad
-H=\frac{\bar p_J}{p(1)}-\frac{\bar q_J}{q(1)}.
+L,H は活用率の下限・上限。全判定可能なら一致。分母ゼロは未定義。重み欠測や発注対象集合が不確定なら該当指標を保留。
+
+### 3.4 合成計算例
+
+| 集約 | 週別指数（8週） | 計画数量 | オフィシャル数量 | 当週発注 | 活用 |
+|---|---|---:|---:|---|---|
+| A | 1, 1.04, 1.25, 1.25, 1.25, 0.8, 1.35, 1 | 300 | 300 | あり | なし |
+| B | 1, 1, 1, 1, 1, 1, 1, 1 | 200 | 200 | あり | あり |
+| C | 1, 1, 1, 1, 1, 1, 1, 1 | 100 | 100 | なし | あり |
+| D | 1, 1, 1, 1, 1, 1, 1, 1 | 100 | 100 | あり | あり |
+| E | 1, 1, 1, 1, 1, 1.3, 1, 1 | 300 | 300 | なし | なし |
+
+Aの第7週のみ限定、他は全て限定・売変なし。全対象CPP連携済み、欠測なし。数量は合成例で同値とした。
+
+![4指標の合成結果](figures/v2-usage-rates.svg)
+
+件数 3/5=60%、数量 400/1000=40%、発注あり件数 2/3=66.7%、発注あり数量 300/600=50%。数量規模の大きい集約で活用が低い可能性を確認する。
+
+<a name="v2-4"></a>
+
+## 4. データ処理・SQL（論理名）
+
+```mermaid
+flowchart TD
+ A[計画履歴TVF] --> B[plan_snapshot]
+ C[CPP連携対象・販売期間] --> D[expected_weeks]
+ B --> E[weekly_adjustment]
+ D --> E
+ E --> F[aggregate_usage]
+ G[発注ヘッダー] --> I[order_events]
+ H[発注明細・SKU属性] --> I
+ J[発注週SKU対応履歴] --> K[aggregate_orders]
+ I --> K
+ F --> L[usage_panel]
+ K --> L
+ L --> M[usage_summary]
 ```
-G は初週から実需期への平均構成比変化の差、H は初週に対する実需期平均の倍率差（伸び率の差と同値）（初週が両方正の場合のみ）。正は予測の伸びが大きい。H は微小分母に敏感。
 
-```math
-P=\arg\max_t p(t)-\arg\max_t q(t),\quad
-C=\max_{1\le k\le8}\left|\sum_{t=1}^k(p(t)-q(t))\right|.
+| テーブル | キー（論理） | 主な列 |
+|---|---|---|
+| plan_snapshot | 事業・年・シーズン・販売集約・断面・週 | 指数、限定、売変、計画数量 |
+| eligible_groups | 同上（週なし） | CPP連携、販売開始終了週、属性、両数量 |
+| expected_weeks | 同 plan_snapshot | 全対象週 |
+| weekly_adjustment | 同 plan_snapshot | 連続週数、各条件、判定 |
+| order_events | 発注明細の一意キー | SKU、事業、発注日、数量、状態 |
+| sku_sales_bridge | 事業・発注週・SKU・販売集約 | 対応履歴 |
+| aggregate_orders | 事業・年・シーズン・販売集約・発注週 | 発注有無、紐付け品質 |
+| usage_panel | 同 eligible_groups | 活用判定、発注有無、数量 |
+| usage_summary | 事業・年・シーズン・断面・属性 | 分子、分母、率、判定不能数 |
+
+### 4.1 TVF取得
+
+TVF（引数付きテーブル関数）に各月曜を渡し、断面日を付与して保存。日付は設定値。保存先は事前作成し、明示列・型を合わせる。空結果の妥当性、重複、取得失敗を確認後、断面単位で置換する。
+
+```sql
+-- BigQuery script template; physical schema and signature unverified.
+DECLARE start_date DATE DEFAULT DATE '2027-01-04';
+DECLARE end_date DATE DEFAULT DATE '2027-03-29';
+FOR s IN (
+ SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
+   start_date,end_date,INTERVAL 7 DAY)) d
+) DO
+ EXECUTE IMMEDIATE FORMAT("""
+ CREATE TEMP TABLE stage AS
+ SELECT DATE '%s' AS snapshot_date,
+   business_id, season_year, season_id, sales_group_id,
+   target_week, adjustment_index, promo_flag, markdown_flag
+ FROM `project.dataset.plan_history_tvf`('%s')
+ """,CAST(s.d AS STRING),CAST(s.d AS STRING));
+ ASSERT (SELECT COUNT(*) FROM stage)>0 AS 'Check empty snapshot';
+ ASSERT NOT EXISTS (
+ SELECT 1 FROM stage GROUP BY business_id,season_year,season_id,
+ sales_group_id,snapshot_date,target_week HAVING COUNT(*)>1
+ ) AS 'Duplicate key';
+ BEGIN TRANSACTION;
+ DELETE FROM `project.dataset.plan_snapshot` WHERE snapshot_date=s.d;
+ INSERT INTO `project.dataset.plan_snapshot`
+ (snapshot_date,business_id,season_year,season_id,sales_group_id,
+ target_week,adjustment_index,promo_flag,markdown_flag)
+ SELECT snapshot_date,business_id,season_year,season_id,sales_group_id,
+ target_week,adjustment_index,promo_flag,markdown_flag FROM stage;
+ COMMIT TRANSACTION;
+ DROP TABLE stage;
+END FOR;
 ```
-P は最大週の差（負は早い、正は遅い、同率は最早週）。C は累積構成比の最大絶対差（0〜1）。N は予測ピーク数−実績ピーク数。合成テストでは両隣より厳密に大きい内部週をピークとし、平滑化なし・端点除外・突出度閾値なし。実務仕様ではない。
 
-### 全7ケースの波形と読み取り
+数量・属性は別途 eligible_groups に同断面で取得。実装時に原データの数量列も保存する。取得監査には日付・件数・状態・取得版を残す。
 
-すべて合成数量。各図の横軸は週、左は数量（個）、右は各系列の8週合計で規格化した構成比（%）。青実線は実績、橙破線はCPP。全体誤差は構成比絶対差の和、初週差は予測−実績。
+### 4.2 週別判定
 
-#### 1. Initial excess
+eligible_groups から販売期間の全月曜を生成し、plan_snapshot を左結合した expected_weeks を前提とする。欠測行を落とさない。指数は正確な比較が可能な型に統一する。
 
-![Initial excess: quantity and share](figures/case-1.svg)
-
-初週過大：初週差19ポイント、全体誤差0.520。
-
-#### 2. Growth mismatch
-
-![Growth mismatch: quantity and share](figures/case-2.svg)
-
-立ち上がり乖離：初週差0でも全体誤差0.420。
-
-#### 3. Early peak
-
-![Early peak: quantity and share](figures/case-3.svg)
-
-ピーク時期：予測最大週が実績より3週早い。
-
-#### 4. Peak structure
-
-![Peak structure: quantity and share](figures/case-4.svg)
-
-ピーク構造：実績2峰、予測1峰（厳密な内部局所最大）。
-
-#### 5. Identical
-
-![Identical: quantity and share](figures/case-5.svg)
-
-完全一致：全形状指標がゼロ。
-
-#### 6. Zero initial
-
-![Zero initial: quantity and share](figures/case-6.svg)
-
-初週ゼロ：伸び率差は未定義、立ち上がり差は−0.021。
-
-#### 7. Scale only
-
-![Scale only: quantity and share](figures/case-7.svg)
-
-数量差のみ：予測数量は実績の2倍、構成比誤差はゼロ。
-
-### 指標計算結果
-
-| ケース | 全体誤差 D | 初週差 B | 立上り差 G | 伸び率差 H | 最大週差 P | ピーク数差 N | 累積最大差 C |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Initial excess | 0.520 | 0.190 | -0.267 | -6.106 | -3.000 | -1.000 | 0.260 |
-| Growth mismatch | 0.420 | 0.000 | -0.030 | -0.750 | -2.000 | 0.000 | 0.210 |
-| Early peak | 0.960 | 0.050 | -0.143 | -5.472 | -3.000 | 0.000 | 0.480 |
-| Peak structure | 0.740 | -0.010 | 0.117 | 3.167 | 1.000 | -1.000 | 0.230 |
-| Identical | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
-| Zero initial | 0.375 | 0.000 | -0.021 | 未定義 | -1.000 | 0.000 | 0.188 |
-| Scale only | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
-
-
-### 検証結果
-- 同一波形は全指標ゼロ。数量だけ2倍でも形状指標はゼロ：数量誤差を別途評価する必要がある。
-- 初週差ゼロでも立ち上がり・全体誤差が存在する。
-- 初週ゼロではHは未定義。Gは計算可能。
-- ピーク数は微小変動や平坦頂点に弱い。実務では突出度・平滑化・端点規則の感度検証が必要。
-- 閾値は未設定。合成例の値から業務閾値を確定しない。
-
-### 指標間関係・異常分類・閾値感度の可視化
-
-以下は7合成ケースの計算結果に基づく。実績データや確定業務閾値ではない。
-
-#### 指標間の関係
-![全体構成比誤差と初週構成比差](figures/metric-scatter.svg)
-
-横軸 D：全週の予測・実績構成比の絶対差の合計（0〜2）。縦軸 B：予測初週構成比−実績初週構成比（パーセントポイント表示）。初週差がゼロでも全体誤差が存在する。原点の2ケースは重なっている。
-
-#### 多重異常分類
-![多重異常分類](figures/pattern-classification.svg)
-
-- 青は例示条件に該当、灰色は非該当。
-- D：全体構成比誤差、B：初週構成比差、G：初週から第4〜6週への平均構成比変化の予実差、P：予測最大週−実績最大週、N：予測内部ピーク数−実績内部ピーク数（厳密な局所最大、端点除外）。
-- 構成比は全8週合計で規格化。
-- 条件は D>0.4、B>0.1、絶対値G>0.1、絶対値P≥2週、N≠0。
-- 境界は記載通り。
-- 複数該当を許す。
-- 非該当は正常の証明ではない。
-
-#### 閾値感度
-![閾値感度](figures/threshold-sensitivity.svg)
-
-- 横軸は全体構成比誤差 D の閾値、縦軸は D が閾値を厳密に超えるケース数。
-- 分母は常に7。
-- 0.0: 5/7、0.2: 5/7、0.4: 4/7、0.5: 3/7、0.6: 2/7、0.8: 1/7、1.0: 0/7。
-- 閾値を上げるほど抽出数は非増加。
-- 真の異常ラベルがないため適合率・再現率や最適閾値は算出しない。
-
-### 影響範囲の集計可視化（合成例）
-
-- 以下の3図は同一の8系列から算出する。
-- 販売集約と計画集約は1対1で対応済みと仮定。
-- 数量は仮の実績数量（個）。
-- 違和感は独立した業務判定を仮定する。
-- Dは全8週の予測・実績構成比の絶対差の和。
-- D>0.4を精度不良とする例示条件であり、業務閾値ではない。
-- 初週過大は初週構成比差>0.1、立上り乖離は初週から第4〜6週平均への構成比変化の予実差の絶対値>0.1、ピーク時期は最大週差の絶対値が2週以上、ピーク数は厳密な内部局所最大の個数差が非ゼロ。
-- 複数該当可。
-
-| 系列 | 属性 | 数量 | 違和感 | D | 初週過大 | 立上り | ピーク時期 | ピーク数 |
-|---|---|---:|---|---:|---:|---:|---:|---:|
-| A1 | A | 100 | なし | 0.520 | 1 | 1 | 1 | 1 |
-| A2 | A | 50 | あり | 0.420 | 0 | 0 | 1 | 0 |
-| A3 | A | 30 | なし | 0 | 0 | 0 | 0 | 0 |
-| A4 | A | 20 | あり | 0.375 | 0 | 0 | 0 | 0 |
-| B1 | B | 200 | あり | 0.960 | 0 | 1 | 1 | 0 |
-| B2 | B | 80 | なし | 0.740 | 0 | 1 | 0 | 1 |
-| B3 | B | 40 | 不明 | 0 | 0 | 0 | 0 | 0 |
-| B4 | B | 60 | あり | 不明 | 不明 | 不明 | 不明 | 不明 |
-
-A1,A2,A3,A4,B1,B2,B3の形状指標はそれぞれ初週過大、立上り乖離、完全一致、初週ゼロ、早期ピーク、ピーク構造、数量差のみの既存合成例を使用。数量重みは別途設定した説明用の値で、元の波形数量合計ではない。1は該当、0は非該当。
-
-#### 象限分析
-![業務違和感と予測精度](figures/impact-quadrants.svg)
-
-両軸判定可能6/8系列、480/580個。違和感なし・精度良好1件30個、なし・不良2件180個、あり・良好1件20個、あり・不良2件250個。不明2件100個を除外したことを明示する。象限は原因や損失の確定ではない。
-
-#### 異常パターン別の影響範囲
-![件数率と数量加重率](figures/impact-pattern-rates.svg)
-
-- 予測評価可能7系列、520個が共通分母。
-- 件数率は該当数/7、数量加重率は該当数量/520。
-- 初週過大14.3%・19.2%、立上り42.9%・73.1%、ピーク時期42.9%・67.3%、ピーク数28.6%・34.6%。
-- 重複するため率を足して全体異常率としない。
-- 4パターンの和集合は4/7件、430/520個（82.7%）。
-- 数量加重率は損失額ではない。
-
-#### 属性別異常率
-![属性別ヒートマップ](figures/impact-segment-heatmap.svg)
-
-属性Aの評価可能4件、Bは3件（別に不明1件）。各セルは該当件数/属性内評価可能件数。小さい母数のため順位を一般化しない。
-
-### 評価期間と欠測の可視化
-
-#### 規格化方式の比較
-![評価期間の比較](figures/evaluation-window.svg)
-
-- 実績数量3,8,15,23,22,15,9,5、CPP数量22,15,14,14,13,10,7,5。
-- 評価期間Eは第1〜4週、共通観測週Wは第1〜8週。
-- 全週規格化（案2）は各系列の全8週合計100で割り、E内の絶対構成比差を合計すると0.360。
-- 期間内規格化（案1）は各系列の第1〜4週合計（実績49、CPP65）で割り、E内の絶対差を合計すると0.689482。
-- 青は実績、橙はCPP、縦軸は構成比%、横軸は週。
-- 網掛けは評価対象。
-- 両方式は異なる評価対象を測るため、差をモデル改善と解釈しない。
-
-#### 欠測週
-![欠測を含む波形](figures/missing-week.svg)
-
-- 上記数量例の実績第4週だけを欠測とする。
-- 青は実績、橙はCPP、縦軸は数量（個）、横軸は週。
-- 欠測位置に点を描かず、線も接続しない。
-- 共通観測率7/8=87.5%。
-- 欠測を0に置換しない。
-- 共通観測週での規格化は全8週の形状を復元しない。
-- ピーク・累積指標は欠測の影響を受けるため、評価可否を別途定義する。
-
-<a name="cpp-section-4"></a>
-
-## 4. Task 3 — 要因検証・改善策
-
-### 4.1 仮説と検証
-| ID | 仮説候補 | 検証方法 | 改善候補 |
-|---|---|---|---|
-| H01 | 販売開始時点のずれ | 計画開始・観測開始・実需開始を照合し、時点整合後に再評価 | 開始日定義・入力品質 |
-| H02 | 実績補正の影響 | 未補正、欠品補正、販促・売変補正の段階比較 | 補正仕様・評価条件 |
-| H03 | 規格化・評価期間依存 | 評価期間内規格化（案1）・全共通観測週規格化後の期間限定評価（案2）と事前定義した期間を比較 | 評価仕様 |
-| H04 | 初期配分を左右する特徴量・学習条件 | 特徴量履歴確認、条件を固定した除去・変更実験 | 特徴量・学習設計 |
-| H05 | 販促・季節イベントの表現不足 | イベント有無・時期別比較、利用可能な事前情報による再学習 | イベント特徴量 |
-| H06 | 商品特性・類似系列不足 | 属性・履歴可用性別比較、類似条件の正常例照合 | セグメント別モデル設計 |
-| H07 | 業務上の正常調整・表示仕様 | 調整理由、表示波形、元予測の照合 | 表示・運用・周知 |
-| H08 | 集約対応・欠測の問題 | 結合多重度、数量保存、欠測・版の監査 | データ処理 |
-
-- これらは原因候補であり、現行モデルに特定特徴量が存在することを仮定しない。
-- H01–03、H08を先に確認し、評価上の異常とモデル上の異常を分離する。
-- 観察比較は交絡を含む。
-- モデル変更実験が示すのは固定評価条件下での変更効果であり、実販売・在庫への因果効果ではない。
-
-### 4.2 検証手順
-1. ケース台帳からパターン・規模・属性を層別化し、代表例と反例を選ぶ。
-2. データ・評価仕様の再計算で異常の頑健性を確認する。
-3. 仮説ごとに予想される観測結果、反証条件、必要データを事前記録する。
-4. 比較可能な正常例と異常例を属性・時期・規模等で比較する。比較不能は保留。
-5. モデル実験が可能ならベースラインと単一変更案を同一予測断面・学習情報・評価条件で比較する。複数変更は単独効果と組合せ効果を区別する。
-6. 探索に使っていない期間・商品群で再評価する。取得できなければ探索的結果と明記する。
-
-### 4.3 改善効果の評価
-同じ評価対象集合 K 上で、Task 2の固定した波形損失 L（小さいほど良い）をベースライン b と改善案 c に適用する。
-```math
-d_i=L_i^{(b)}-L_i^{(c)},\quad
-\Delta=\frac{\sum_{i\in K}w_i d_i}{\sum_{i\in K}w_i},\quad
-P_{\rm improve}=\frac{\#\{i\in K:d_i>0\}}{|K|}.
+```sql
+WITH prev AS (
+ SELECT *,
+ LAG(adjustment_index) OVER w AS prev_index,
+ LAG(target_week) OVER w AS prev_week
+ FROM expected_weeks
+ WINDOW w AS (PARTITION BY business_id,season_year,season_id,
+ sales_group_id,snapshot_date ORDER BY target_week)
+), islands AS (
+ SELECT *, SUM(IF(adjustment_index IS NOT NULL
+   AND adjustment_index=prev_index
+   AND DATE_DIFF(target_week,prev_week,DAY)=7,0,1))
+ OVER (PARTITION BY business_id,season_year,season_id,
+ sales_group_id,snapshot_date ORDER BY target_week
+ ROWS UNBOUNDED PRECEDING) AS run_id
+ FROM prev
+), runs AS (
+ SELECT *, IF(adjustment_index IS NULL,NULL,
+ COUNT(*) OVER(PARTITION BY business_id,season_year,season_id,
+ sales_group_id,snapshot_date,run_id)) AS run_length
+ FROM islands
+)
+SELECT *,
+ CASE WHEN (adjustment_index>@lower AND adjustment_index<@upper)
+ OR run_length>=@min_run OR promo_flag OR markdown_flag THEN 0
+ WHEN adjustment_index IS NULL OR run_length IS NULL
+ OR promo_flag IS NULL OR markdown_flag IS NULL THEN NULL
+ ELSE 1 END AS manual_flag
+FROM runs;
 ```
-| 記号 | 意味 |
-|---|---|
-| $i$ | 評価対象系列（TS: time series） |
-| $w_i$ | 対象の重み |
-| $d_i$ | 個別改善幅（正なら改善） |
-| $\Delta$ | 加重平均改善幅 |
-| $P_{\rm improve}$ | 改善系列の件数割合 |
 
-**比較条件**
+欠測が連続判定を左右する場合は、未確定の連続条件をNULLにする追加品質処理が必要。上記は観測された連続週のみを判定するテンプレート。
 
-- 両モデルで共通評価週・規格化対象週・補正実績版・重みを固定。
-- $K$ は非空、重みは非負かつ総和が正。
-- 改善・悪化・同率・欠測・両モデルで評価可能な対象の割合を報告。
-- 数量加重と等重み、異常例限定と全体結果を併記。
-- 初期差は符号付きと絶対値を区別。異常率は同一閾値・判定規則で比較。
-- 初期過大の抑制だけで全体改善としない。
+### 4.3 集約判定
 
-合成例：3系列の損失が基準(0.4,0.3,0.1)、改善案(0.2,0.2,0.4)なら差は(0.2,0.1,-0.3)。改善割合2/3でも等重み平均改善は0。第3系列の悪化を隠さない。
+```sql
+WITH counts AS (
+ SELECT business_id,season_year,season_id,sales_group_id,snapshot_date,
+ COUNT(*) AS n, COUNTIF(manual_flag=1) AS a,
+ COUNTIF(manual_flag IS NULL) AS m
+ FROM weekly_adjustment
+ GROUP BY 1,2,3,4,5
+)
+SELECT *,
+ SAFE_DIVIDE(a,n) AS adjustment_rate_lower,
+ SAFE_DIVIDE(a+m,n) AS adjustment_rate_upper,
+ CASE WHEN n=0 THEN NULL
+ WHEN SAFE_DIVIDE(a,n)>@threshold THEN FALSE
+ WHEN SAFE_DIVIDE(a+m,n)<=@threshold THEN TRUE
+ ELSE NULL END AS used
+FROM counts;
+```
 
-### 4.4 判断基準
-- 実務上の最小改善幅、許容悪化幅、最低判定可能率、対象セグメント、計算・運用制約は実験前に合意する。
-- 未合意の数値を採用基準にしない。
-- 主指標改善、初期・ピーク等の副指標、重要群の悪化、データ品質を同時確認する。
-- 統計的推論が必要なら依存構造と対象母集団を明示し、適切な再標本化・推論方法を別途設計する。
-- 有限評価集合の記述値だけで一般化しない。
+販売期間不明・ゼロ週の対象は eligible_groups から左結合して判定不能として保持。
 
-| 判断 | 条件 |
-|---|---|
-| 採用候補 | 主指標と悪化防止の判断条件を満たし独立確認でも支持 |
-| 限定適用候補 | 特定群のみ支持、適用条件を再現可能に定義 |
-| 再検証 | データ不足、結果不安定、交絡・代替説明が残る |
-| 見送り | 改善なし、重要群悪化、運用制約不適合 |
-
-すべて合成例。全体構成比誤差Lは予測と実績の週構成比絶対差の合計（0〜2）。差d＝基準L−改善案L、正なら改善。
-
-![improvement-waveform](figures/improvement-waveform.svg)
-
-- 別の1系列。
-- 実績は3,8,15,23,22,15,9,5、基準は22,15,14,14,13,10,7,5、改善案は8,10,15,20,20,14,8,5（%）。
-- 各8週構成比は合計100%。
-- 基準L=0.52、改善案L=0.14。
-- 初週過大を抑えた例であり実モデルの効果ではない。
-
-![improvement-paired-loss](figures/improvement-paired-loss.svg)
-
-3系列の基準損失0.4,0.3,0.1、改善案0.2,0.2,0.4。
-
-![improvement-differences](figures/improvement-differences.svg)
-
-差は+0.2,+0.1,−0.3。改善2/3、悪化1/3、平均差0。
-
-![improvement-segments](figures/improvement-segments.svg)
-
-AはTS1・TS2、BはTS3。Aの平均改善0.15、Bは−0.3。全体改善割合だけで重要群の悪化を隠さない。
-
-![improvement-sensitivity](figures/improvement-sensitivity.svg)
-
-TS1・TS2の重みを1としTS3の重みを0.5,1,2,4に変更。加重平均損失＝重み付き損失合計/重み合計。TS3の重みが1を超えると改善案が悪化する。重みは事前定義する。
-
-<a name="cpp-section-5"></a>
-
-## 5. 必要データ・結合関係
-
-販売集約は業務計画単位、計画集約はCPP評価単位、単品は発注単位。対応多重度・有効期間・数量保存を検証する。
+### 4.4 発注紐付け
 
 ```mermaid
 flowchart LR
- P[販売計画履歴] --> S[販売集約]
- S --- B[有効期間付き対応表]
- B --- F[計画集約]
- F --- C[単品対応表]
- C --- O[単品発注]
- F --> W[週別CPP予実]
- A[実績・補正] --> W
+ A[発注ヘッダー] --> C[発注明細キー・SKU]
+ B[明細と属性マスタ] --> C
+ C --> D{発注週の直接対応}
+ D -->|一意| E[販売集約]
+ D -->|対応なし| F[SKUから計画集約経由]
+ F -->|一意| E
+ D -->|複数| G[紐付け要確認]
+ F -->|不明・複数| G
+ E --> H[販売集約×発注週で集約]
 ```
 
-| 入力 | 中間成果物 | 品質確認 |
+発注ヘッダーと明細を発注キーで結合し、色・サイズ・レングスを含むSKUを確定。削除・発注種別・状態・数量条件は業務承認済みの設定を使う。拒否・取消を無条件に有効としない。
+
+```sql
+-- order_events: validated unique order line, sku_id, order_date.
+WITH candidates AS (
+ SELECT o.order_line_id,o.business_id,
+ DATE_TRUNC(o.order_date,WEEK(MONDAY)) AS order_week,
+ b.season_year,b.season_id,b.sales_group_id
+ FROM order_events o
+ LEFT JOIN sku_sales_bridge b
+ ON o.business_id=b.business_id AND o.sku_id=b.sku_id
+ AND DATE_TRUNC(o.order_date,WEEK(MONDAY))=b.link_week
+), distinct_links AS (
+ SELECT DISTINCT * FROM candidates WHERE sales_group_id IS NOT NULL
+), resolved AS (
+ SELECT * FROM distinct_links
+ QUALIFY COUNT(*) OVER(PARTITION BY business_id,order_line_id)=1
+)
+SELECT business_id,season_year,season_id,sales_group_id,order_week,
+ TRUE AS has_order
+FROM resolved GROUP BY 1,2,3,4,5;
+```
+
+直接対応なしは別途代替経路で検証。複数対応・未対応の明細を監査台帳に残す。発注データが完全で紐付けが解決済みの場合のみ、対応なしを発注なしとする。週次断面との結合は同一事業・年・シーズン・販売集約・月曜。事後分析であり、予測入力に未来の発注を使わない。
+
+### 4.5 4指標の集計
+
+usage_panel はCPP連携対象のみ、キー一意。発注状態・数量の完全性を先に確認する。
+
+```sql
+SELECT business_id,season_year,season_id,snapshot_date,
+ COUNT(*) AS n, COUNTIF(used) AS used_n,
+ COUNTIF(used IS NULL) AS unknown_n,
+ SAFE_DIVIDE(COUNTIF(used),COUNT(*)) AS count_lower,
+ SAFE_DIVIDE(COUNTIF(used OR used IS NULL),COUNT(*)) AS count_upper,
+ IF(COUNTIF(plan_qty IS NULL OR plan_qty<0)=0,
+ SAFE_DIVIDE(SUM(IF(used,plan_qty,0)),SUM(plan_qty)),NULL) AS qty_lower,
+ IF(COUNTIF(plan_qty IS NULL OR plan_qty<0)=0,
+ SAFE_DIVIDE(SUM(IF(used OR used IS NULL,plan_qty,0)),SUM(plan_qty)),NULL) AS qty_upper,
+ IF(COUNTIF(has_order IS NULL)=0,
+ SAFE_DIVIDE(COUNTIF(has_order AND used),COUNTIF(has_order)),NULL) AS order_count_lower,
+ IF(COUNTIF(has_order IS NULL)=0,
+ SAFE_DIVIDE(COUNTIF(has_order AND (used OR used IS NULL)),COUNTIF(has_order)),NULL) AS order_count_upper,
+ IF(COUNTIF(has_order IS NULL OR (has_order AND
+ (official_qty IS NULL OR official_qty<0)))=0,
+ SAFE_DIVIDE(SUM(IF(has_order AND used,official_qty,0)),
+ SUM(IF(has_order,official_qty,0))),NULL) AS order_qty_lower,
+ IF(COUNTIF(has_order IS NULL OR (has_order AND
+ (official_qty IS NULL OR official_qty<0)))=0,
+ SAFE_DIVIDE(SUM(IF(has_order AND (used OR used IS NULL),official_qty,0)),
+ SUM(IF(has_order,official_qty,0))),NULL) AS order_qty_upper
+FROM usage_panel GROUP BY 1,2,3,4;
+```
+
+<a name="v2-5"></a>
+
+## 5. 可視化・確認
+
+主図：断面別の4活用率推移（横軸＝断面、縦軸＝割合）。事業・シーズン・部門・コアカテゴリで分解。各図に分子・分母・判定不能件数を併記。
+
+| 合成断面 | 全件数 | 全数量 | 発注件数 | 発注数量 |
+|---|---:|---:|---:|---:|
+| D1 | 80% | 75% | 75% | 70% |
+| D2 | 70% | 60% | 60% | 55% |
+| D3 | 60% | 40% | 66.7% | 50% |
+
+D1,D2は独立した説明用率。D3は3.4の合成例。実測傾向ではない。
+
+![断面別の合成活用率](figures/v2-usage-trend.svg)
+
+追加図：部門別ヒートマップ、低活用領域、除外条件別週数、閾値感度。重複するOR条件の件数は合算しない。
+
+<a name="v2-6"></a>
+
+## 6. Task 2・3（後続設計）
+
+| タスク | 方法 | 成果物 |
 |---|---|---|
-| 計画履歴・現行スキーマ | plan_snapshot（断面別計画） | 取得失敗、版、キー |
-| 集約対応・属性マスタ・発注 | aggregation_bridge、order_events | 多重度、有効期間、数量保存 |
-| 計画・分析条件を満たす対象・利用証拠 | usage_panel、usage_summary | 意志入れあり＋意志入れなし＋判定不能＝分析対象件数 |
-| CPP予測・実績・補正 | waveform_panel、waveform_metrics | 共通週、非負、分母、補正版 |
-| 違和感台帳・波形指標 | pattern_labels、anomaly_summary | 粒度、重複、判定不能、母数 |
-| 仮説・モデル版・比較条件 | hypothesis_registry、experiment_manifest、paired_evaluation、decision_log | 漏洩、比較条件、独立確認 |
+| 2-i | 意思入れ箇所の時期・方向・形状・属性を確認 | 違和感台帳 |
+| 2-ii | 計画集約で補正実績とCPP比較 | 波形誤差・代表例 |
+| 2-iii | 両者の共通粒度を検証し異常分類 | 件数・数量・金額の影響範囲 |
+| 3 | 異常の要因・改善候補・業務効果を検証 | 優先順位・対策 |
 
-<a name="cpp-section-6"></a>
+Task 2の断面は固定候補。評価期間はシーズン別に設定。事業範囲には原資料間で不一致があり要確認。欠品・限定・売変補正、異常実績除外基準も未確定。
 
-## 6. 実施計画・判断条件
+共通観測週 W、評価週 E⊆W、予測 f、補正実績 y（非負、W内総量正）として、主候補は全共通週で規格化：
 
-| Gate | 必須確認 | 未達時 |
+```math
+D=\sum_{t\in E}\left|\frac{f(t)}{\sum_{s\in W}f(s)}-\frac{y(t)}{\sum_{s\in W}y(s)}\right|.
+```
+
+Eのみで規格化する案も感度比較。初期から実需期への伸び、ピーク数・位置も検証する。
+
+![合成波形例](figures/case-1.svg)
+
+左は週別数量、右は各系列総量で規格化した構成比。青＝実績、橙＝CPP。合成例。初週過大とピーク位置の差を確認する。
+
+| 業務違和感 | 精度良好 | 精度不良 |
 |---|---|---|
-| G0 データ契約 | 分析条件を満たす対象、断面、指数の意味、利用証拠、発注条件、予測・実績ソース、権限 | 該当指標の実装保留 |
-| G1 品質 | キー、対応多重度、数量保存、欠測、補正仕様 | 再取得・粒度別報告 |
-| G2 指標 | 評価期間、規格化、初期・実需期、ピーク規則、閾値、境界ケース | 探索結果のみ |
-| G3 集計 | 共通粒度、母数、重み、判定不能、代表例と反例 | 統合保留 |
-| G4 改善 | 比較条件、独立確認、最小改善幅、重要群許容悪化、運用条件 | 再検証・見送り |
+| なし | 基準例 | 優先確認候補 |
+| あり | 業務・周知等の候補 | モデル改善候補 |
 
-全ゲートは未承認。合成例の閾値は業務基準ではない。DSSの定義、表示仕様、物理スキーマ、実績補正方法は確認待ち。
+多対多の対応を無理に一対一化しない。共通粒度が成立しなければ別報告。意思入れや誤差のみから欠品・過剰在庫の原因を断定しない。
 
-### 実装ロードマップ（提案）
-1. G0確認と論理データマート・SQL設計。内部仕様は非公開環境で管理。
-2. 少数ケースで抽出・結合・補正・指標の手計算照合。境界ケース検証を並行実施。
-3. Task 1集計とTask 2A/2Bを実施。対応検証後のみ2C。
-4. 影響範囲と反例を整理し、Task 3の仮説を優先付け。
-5. 対照実験と独立確認、判断台帳、再実行手順を整備。
-6. 継続監視・ダッシュボード化は定義と処理の安定後に検討。
+<a name="v2-7"></a>
 
-工数・日程はデータ取得可否と業務合意後に再見積もりする。
+## 7. 実装前確認
 
-<a name="cpp-section-7"></a>
+- CPP連携対象の取得元、販売期間、断面範囲、数量の定義。
+- 指数の型・NULL・境界、連続週の範囲、限定・売変フラグの意味。
+- 発注状態、SKU生成キー、発注週対応、未対応・多重対応。
+- TVF権限・スキーマ、断面の完全性、重複・数量保存。
+- 合成例とSQLの一致、欠測・ゼロ分母・閾値境界の検証。
+- 実データ取得・SQL実行・ブラウザ描画は未実施。
 
-## 付録：再現用の合成入力数量（週1〜8）
-
-| ケース | 実績 | CPP |
-|---|---|---|
-| Initial excess | 3, 8, 15, 23, 22, 15, 9, 5 | 22, 15, 14, 14, 13, 10, 7, 5 |
-| Growth mismatch | 4, 5, 8, 12, 24, 25, 15, 7 | 4, 10, 17, 19, 18, 15, 10, 7 |
-| Early peak | 3, 5, 8, 12, 20, 30, 15, 7 | 8, 20, 30, 18, 10, 6, 5, 3 |
-| Peak structure | 5, 20, 25, 5, 5, 20, 15, 5 | 4, 8, 15, 25, 22, 15, 8, 3 |
-| Identical | 1, 2, 3, 4, 5, 4, 3, 2 | 1, 2, 3, 4, 5, 4, 3, 2 |
-| Zero initial | 0, 1, 2, 3, 4, 3, 2, 1 | 0, 2, 3, 4, 3, 2, 1, 1 |
-| Scale only | 1, 2, 3, 4, 5, 4, 3, 2 | 2, 4, 6, 8, 10, 8, 6, 4 |
-
-補足資料は[README](../README.md)。実務閾値、物理スキーマ、SQL、ブラウザ描画は未検証。
+旧版の詳細資料は参考用。Task 1の定義は本V2を優先する。
