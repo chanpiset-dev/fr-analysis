@@ -27,3 +27,5 @@
 
 - [指標間関係・多重分類・閾値感度](docs/waveform-metric-validation.md#指標間関係異常分類閾値感度の可視化)
 
+
+- [自己完結性・可視化レビュー](docs/self-contained-review.md)
