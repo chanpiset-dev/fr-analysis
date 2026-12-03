@@ -43,8 +43,8 @@
 ```mermaid
 flowchart TD
  A[断面別の計画取得] --> B[Task 1 活用率]
- B --> C[Task 2-i 意思入れ箇所・業務違和感]
- D[Task 2-ii CPP予実誤差] --> E[Task 2-iii 異常分類・影響範囲]
+ B -->|意思入れあり集約| C[Task 2-i 意思入れ箇所・業務違和感]
+ D[Task 2-ii 異常実績除外・CPP予実誤差] --> E[Task 2-iii 異常分類・影響範囲]
  C --> E
  E --> F[Task 3 要因検証・改善策]
 ```
@@ -116,125 +116,7 @@ END FOR;
 
 **Step 1：以下のいずれかに該当する週は意思入れ無しと判定する。**
 
-- # CPP振り返り分析 設計（原資料準拠・公開用）
-
-原資料の0〜7章を維持。内部名称・対象時期・コード・SQL物理名は公開用にマスク。原SQL全文は非公開の添付原本に保持する。追加内容は「補足」「SQL案」「合成例」と明記。実データ・BigQuery実行未検証。
-
-## 目次
-- [0. 背景と目的](#source-0)
-- [1. 分析方針の再整理](#source-1)
-- [2. 共通項目](#source-2)
-- [3. タスク1：活用状況の可視化](#source-3)
-- [4. タスク2の分析前提](#source-4)
-- [5. タスク2：異常波形が発生するケースの特定](#source-5)
-- [6. タスク3：改善策（アクションプラン）](#source-6)
-- [7. スケジュール（案）](#source-7)
-
-<a name="source-0"></a>
-
-## 0. 背景と目的
-
-対象シーズン（公開用にマスク）から集約波形がプレシーズン計画で使われ始めた。利用は始まっているが、以下の2点が把握できていない。
-
-- 集約波形がどの程度使われているか（活用状況）がモニタリングされていない。
-- 明らかにおかしい波形が出ているケースがあるか、あるならどの程度か。
-
-| 目的 | 確認したいこと | 完了条件 |
-|---|---|---|
-| ① 波形の活用率の推移を可視化 | 事業・年・シーズンごとに、プレ〜インにかけて活用率がどう推移しているか | 活用率の推移を継続的に把握できる状態になっていること |
-| ② 異常波形が発生するケースの特定 | 異常パターンを定義し、影響範囲（件数・数量・金額）を特定する | 異常パターンごとの影響範囲と、改善策（アクションプラン）が示されていること |
-
-<a name="source-1"></a>
-
-## 1. 分析方針の再整理
-
-### 1-1. 知りたいこと
-
-- そもそも波形が使われているのか。
-  - 意思入れの有無は一定のルールで判定できる（2-2）。
-  - **意思入れ無し＝波形が活用されている**と定義する。
-- 明らかにおかしい波形が発生しているケース。
-  - 波形の利用開始に伴い、予測提供側として異常な波形は事前に把握しておく。
-
-### 1-2. 分析の全体像
-
-```mermaid
-flowchart TD
- A[断面別の計画取得] --> B[Task 1 活用率]
- B --> C[Task 2-i 意思入れ箇所・業務違和感]
- D[Task 2-ii CPP予実誤差] --> E[Task 2-iii 異常分類・影響範囲]
- C --> E
- E --> F[Task 3 要因検証・改善策]
-```
-
-タスク2-iiはタスク1の結果を待たずに着手できるため、並行して進める。
-
-### （補足1）欠品・過剰在庫を起点にしない理由
-
-- 波形以外にも総量のずれなどの課題があり、波形改善の効果を語るのは難しい。
-- 総量のずれだけを除いても、欠品・過剰在庫の原因から逆算して波形の課題に行き着かなければ納得感が薄い。
-
-### （補足2）自動調整設定のY/Nを活用率に使わない理由
-
-- BigQueryから設定の断面履歴を取得できない。
-- Nでも意思入れ無しでそのまま流れるケースがある。
-
-<a name="source-2"></a>
-
-## 2. 共通項目
-
-### 2-1. 計画値の取得
-
-断面を指定して販売集約の計画履歴TVFを取得する。計画集約の方は使わない（ユーザが実際に見ている画面と数値が異なるため）。
-
-#### TVF取得（SQL案）
-
-- 原資料：販売集約の計画履歴TVFを使用。計画集約の計画値は利用者画面と異なるため代用しない。
-- SQL案：TVF（引数付きテーブル関数）に各月曜を渡し、断面日を付与して保存。
-
-日付は設定値。保存先は事前作成し、明示列・型を合わせる。空結果の妥当性、重複、取得失敗を確認後、断面単位で置換する。
-
-```sql
--- BigQuery script template; physical schema and signature unverified.
-DECLARE start_date DATE DEFAULT DATE '2027-01-04';
-DECLARE end_date DATE DEFAULT DATE '2027-03-29';
-FOR s IN (
- SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
-   start_date,end_date,INTERVAL 7 DAY)) d
-) DO
- EXECUTE IMMEDIATE FORMAT("""
- CREATE TEMP TABLE stage AS
- SELECT DATE '%s' AS snapshot_date,
-   business_id, season_year, season_id, sales_group_id,
-   target_week, adjustment_index, promo_flag, markdown_flag
- FROM `project.dataset.plan_history_tvf`('%s')
- """,CAST(s.d AS STRING),CAST(s.d AS STRING));
- ASSERT (SELECT COUNT(*) FROM stage)>0 AS 'Check empty snapshot';
- ASSERT NOT EXISTS (
- SELECT 1 FROM stage GROUP BY business_id,season_year,season_id,
- sales_group_id,snapshot_date,target_week HAVING COUNT(*)>1
- ) AS 'Duplicate key';
- BEGIN TRANSACTION;
- DELETE FROM `project.dataset.plan_snapshot` WHERE snapshot_date=s.d;
- INSERT INTO `project.dataset.plan_snapshot`
- (snapshot_date,business_id,season_year,season_id,sales_group_id,
- target_week,adjustment_index,promo_flag,markdown_flag)
- SELECT snapshot_date,business_id,season_year,season_id,sales_group_id,
- target_week,adjustment_index,promo_flag,markdown_flag FROM stage;
- COMMIT TRANSACTION;
- DROP TABLE stage;
-END FOR;
-```
-
-数量・属性は別途 eligible_groups に同断面で取得。実装時に原データの数量列も保存する。取得監査には日付・件数・状態・取得版を残す。
-
-### 2-2. 意思入れアリ集約の判定方法（案）
-
-ここでいう意思入れアリとは、限定・売変以外での意思入れを指す。
-
-**Step 1：以下のいずれかに該当する週は意思入れ無しと判定する。**
-
-- 0.9 < x < 1.1`$ の週（xは意思入れ指数）。
+- $`0.9 < x < 1.1`$ の週（xは意思入れ指数）。
 - 意思入れ指数が3週以上同じ値で連続している週（システム側で自動で意思入れされているケース）。
 - 限定・売変プロモ（限定期間指標 > 0 OR 値引率 > 0）の週。意思入れ指数が必ず入るため、この週の意思入れは無視する。
 
@@ -605,9 +487,9 @@ flowchart TD
 | 評価対象 | 販売集約、指定MDカテゴリ以外 | |
 | 対象部門 | 指定範囲を除く2桁部門 | |
 | 評価断面 | 販売開始前の候補断面 | 4-2 |
-| 対象集約（Sp） | 評価断面で波形が存在し、指定のオフィシャル販売開始・終了条件を満たす集約 | 予測なしは対象外 |
+| 対象集約（Sp） | 評価断面で波形が存在し、指定のオフィシャル販売開始・終了条件を満たす集約 | 予測なしは対象外、原資料にカバー率の記載あり |
 | 評価期間（Sp） | 指定期間 | 終売期でなくプレ発注がカバーする範囲 |
-| 対象集約（Su） | 評価断面で波形が存在し、指定のオフィシャル販売開始・終了条件を満たす集約 | 予測なしは対象外 |
+| 対象集約（Su） | 評価断面で波形が存在し、指定のオフィシャル販売開始・終了条件を満たす集約 | 予測なしは対象外、原資料にカバー率の記載あり |
 | 評価期間（Su） | 指定期間 | 終売期でなくプレ発注がカバーする範囲 |
 | 集約波形・計画波形 | 評価断面の集約波形と同断面の意思入れ後計画 | |
 
