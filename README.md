@@ -6,11 +6,14 @@
 
 | Task | Scope | Status |
 |---|---|---|
-| [Forecast retrospective](analyses/2026-10_cpp-retrospective/README.md) | 予測活用・波形評価・改善候補の一般的な分析設計 | 設計案 |
+| [Forecast retrospective](https://github.com/chanpiset-dev/fr-analysis/tree/analysis/2026-10-cpp-retrospective/analyses/2026-10_cpp-retrospective) | 予測活用・波形評価・改善候補の一般的な分析設計 | 設計案 |
 
 ## Structure
 
-- `analyses/YYYY-MM_task-name/`: タスク単位の独立した記録
+- `main`: 共通基盤と分析タスクの索引のみ
+- `analysis/YYYY-MM-task-name`: mainから作成するタスク専用ブランチ
+- `analyses/YYYY-MM_task-name/`: 専用ブランチ内の独立した記録
+- 個別分析は原則mainにマージせず、索引から専用ブランチへリンクする
 - `README.md`: 各タスクの目的、状態、成果物への入口
 - `docs/`: 分析設計、検証方法、公開可能な知見
 
