@@ -97,38 +97,83 @@ flowchart TD
 日付は設定値。保存先は事前作成し、明示列・型を合わせる。空結果の妥当性、重複、取得失敗を確認後、断面単位で置換する。
 
 ```sql
--- BigQuery script template; physical schema and signature unverified.
+-- 断面ごとに計画履歴を取得・保存する（物理名・引数は未確認）
 DECLARE start_date DATE DEFAULT DATE '2027-01-04';
 DECLARE end_date DATE DEFAULT DATE '2027-03-29';
+
 FOR s IN (
-    SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
-   start_date,end_date,INTERVAL 7 DAY)) d
+    SELECT d
+    FROM UNNEST(
+        GENERATE_DATE_ARRAY(start_date, end_date, INTERVAL 7 DAY)
+    ) AS d
 ) DO
+    -- 断面日を付与して一時テーブルに保存
     EXECUTE IMMEDIATE FORMAT("""
-    CREATE TEMP TABLE stage AS
-    SELECT DATE '%s' AS snapshot_date,
-   business_id, season_year, season_id, sales_group_id,
-   target_week, adjustment_index, promo_flag, markdown_flag, plan_qty
-    FROM `project.dataset.plan_history_tvf`('%s')
-    """,CAST(s.d AS STRING),CAST(s.d AS STRING));
-    ASSERT (SELECT COUNT(*) FROM stage)>0 AS 'Check empty snapshot';
+        CREATE TEMP TABLE stage AS
+        SELECT
+            DATE '%s' AS snapshot_date,
+            business_id,
+            season_year,
+            season_id,
+            sales_group_id,
+            target_week,
+            adjustment_index,
+            promo_flag,
+            markdown_flag,
+            plan_qty
+        FROM `project.dataset.plan_history_tvf`('%s')
+    """, CAST(s.d AS STRING), CAST(s.d AS STRING));
+
+    -- 空結果・重複を検査
+    ASSERT (SELECT COUNT(*) FROM stage) > 0 AS 'Check empty snapshot';
     ASSERT NOT EXISTS (
-    SELECT 1 FROM stage GROUP BY business_id,season_year,season_id,
-    sales_group_id,snapshot_date,target_week HAVING COUNT(*)>1
+        SELECT 1
+        FROM stage
+        GROUP BY
+            business_id,
+            season_year,
+            season_id,
+            sales_group_id,
+            snapshot_date,
+            target_week
+        HAVING COUNT(*) > 1
     ) AS 'Duplicate key';
+
+    -- 同じ断面の既存データを置換
     BEGIN TRANSACTION;
-    DELETE FROM `project.dataset.plan_snapshot` WHERE snapshot_date=s.d;
-    INSERT INTO `project.dataset.plan_snapshot`
-    (snapshot_date,business_id,season_year,season_id,sales_group_id,
-    target_week,adjustment_index,promo_flag,markdown_flag,plan_qty)
-    SELECT snapshot_date,business_id,season_year,season_id,sales_group_id,
-    target_week,adjustment_index,promo_flag,markdown_flag,plan_qty FROM stage;
+    DELETE FROM `project.dataset.plan_snapshot`
+    WHERE snapshot_date = s.d;
+
+    INSERT INTO `project.dataset.plan_snapshot` (
+        snapshot_date,
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        target_week,
+        adjustment_index,
+        promo_flag,
+        markdown_flag,
+        plan_qty
+    )
+    SELECT
+        snapshot_date,
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        target_week,
+        adjustment_index,
+        promo_flag,
+        markdown_flag,
+        plan_qty
+    FROM stage;
     COMMIT TRANSACTION;
     DROP TABLE stage;
 END FOR;
 ```
 
-数量・属性は別途 eligible_groups に同断面で取得。実装時に原データの数量列も保存する。取得監査には日付・件数・状態・取得版を残す。
+集約単位の数量・属性は別途 eligible_groups に同断面で取得する。週別計画数量は plan_snapshot に保存する。取得監査には日付・件数・状態・取得版を残す。
 
 #### 対象集約の生成（SQL案）
 
@@ -209,7 +254,7 @@ LEFT JOIN plan_snapshot AS p
 
 **Step 1：以下のいずれかに該当する週は意思入れ無しと判定する。**
 
-- $`0.9 < x < 1.1`$ の週（xは意思入れ指数）。
+- 意思入れ指数が0.9より大きく、1.1より小さい週。
 - 意思入れ指数が3週以上同じ値で連続している週（システム側で自動で意思入れされているケース）。
 - 限定・売変プロモ（限定期間指標 > 0 OR 値引率 > 0）の週。意思入れ指数が必ず入るため、この週の意思入れは無視する。
 
@@ -268,30 +313,74 @@ eligible_groups から販売期間の全月曜を生成し、plan_snapshot を�
 
 ```sql
 WITH prev AS (
-    SELECT *,
-    LAG(adjustment_index) OVER w AS prev_index,
-    LAG(target_week) OVER w AS prev_week
+    -- 前週の指数と日付を取得
+    SELECT
+        *,
+        LAG(adjustment_index) OVER w AS prev_index,
+        LAG(target_week) OVER w AS prev_week
     FROM expected_weeks
-    WINDOW w AS (PARTITION BY business_id,season_year,season_id,
-    sales_group_id,snapshot_date ORDER BY target_week)
-), islands AS (
-    SELECT *, SUM(IF(adjustment_index IS NOT NULL
-   AND adjustment_index=prev_index
-   AND DATE_DIFF(target_week,prev_week,DAY)=7,0,1))
-    OVER (PARTITION BY business_id,season_year,season_id,
-    sales_group_id,snapshot_date ORDER BY target_week
-    ROWS UNBOUNDED PRECEDING) AS run_id
+    WINDOW w AS (
+        PARTITION BY
+            business_id,
+            season_year,
+            season_id,
+            sales_group_id,
+            snapshot_date
+        ORDER BY target_week
+    )
+),
+islands AS (
+    -- 同じ指数が連続する区間にIDを付与
+    SELECT
+        *,
+        SUM(
+            IF(
+                adjustment_index IS NOT NULL
+                AND adjustment_index = prev_index
+                AND DATE_DIFF(target_week, prev_week, DAY) = 7,
+                0,
+                1
+            )
+        ) OVER (
+            PARTITION BY
+                business_id,
+                season_year,
+                season_id,
+                sales_group_id,
+                snapshot_date
+            ORDER BY target_week
+            ROWS UNBOUNDED PRECEDING
+        ) AS run_id
     FROM prev
-), runs AS (
-    SELECT *, IF(adjustment_index IS NULL,NULL,
-    COUNT(*) OVER(PARTITION BY business_id,season_year,season_id,
-    sales_group_id,snapshot_date,run_id)) AS run_length
+),
+runs AS (
+    -- 区間ごとの連続週数を計算
+    SELECT
+        *,
+        IF(
+            adjustment_index IS NULL,
+            NULL,
+            COUNT(*) OVER (
+                PARTITION BY
+                    business_id,
+                    season_year,
+                    season_id,
+                    sales_group_id,
+                    snapshot_date,
+                    run_id
+            )
+        ) AS run_length
     FROM islands
 )
-SELECT *,
-    CASE WHEN (adjustment_index>@lower AND adjustment_index<@upper)
-    OR run_length>=@min_run OR promo_flag OR markdown_flag THEN 0
-    ELSE 1 END AS manual_flag
+SELECT
+    *,
+    CASE
+        WHEN adjustment_index > @lower
+            AND adjustment_index < @upper THEN 0
+        WHEN run_length >= @min_run THEN 0
+        WHEN promo_flag OR markdown_flag THEN 0
+        ELSE 1
+    END AS manual_flag
 FROM runs;
 ```
 
@@ -303,14 +392,22 @@ FROM runs;
 
 ```sql
 WITH counts AS (
-    SELECT business_id,season_year,season_id,sales_group_id,snapshot_date,
-    COUNT(*) AS n, COUNTIF(manual_flag=1) AS a
+    -- 販売集約・断面ごとの対象週数と意思入れ週数
+    SELECT
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        snapshot_date,
+        COUNT(*) AS n,
+        COUNTIF(manual_flag = 1) AS a
     FROM weekly_adjustment
-    GROUP BY 1,2,3,4,5
+    GROUP BY 1, 2, 3, 4, 5
 )
-SELECT *,
-    SAFE_DIVIDE(a,n) AS adjustment_rate,
-    a=0 AS used
+SELECT
+    *,
+    SAFE_DIVIDE(a, n) AS adjustment_rate,
+    a = 0 AS used
 FROM counts;
 ```
 
@@ -340,45 +437,71 @@ flowchart LR
 
 #### 参考SQL 1（マスク版・処理構造）
 
+REP販売集約ごとに計画集約コードを取得する。地域変換と週単位の集計を行う。
+
 ```sql
 SELECT
-        CASE /* 原資料の地域コード変換表：非公開 */ 
-    WHEN area_id IN UNNEST(@area_codes) THEN @business_code
-    ELSE @other_code END AS business_id,
-        DATE_TRUNC(DATE_ADD(partition_date, INTERVAL 6 DAY), WEEK(SUNDAY)) AS week_start,
-        rep_sales_group_id,
-        MAX(planning_group_code) AS planning_group_code
+    CASE
+        /* 原資料の地域コード変換表：非公開 */
+        WHEN area_id IN UNNEST(@area_codes) THEN @business_code
+        ELSE @other_code
+    END AS business_id,
+    DATE_TRUNC(
+        DATE_ADD(partition_date, INTERVAL 6 DAY),
+        WEEK(SUNDAY)
+    ) AS week_start,
+    rep_sales_group_id,
+    MAX(planning_group_code) AS planning_group_code
 FROM `project.dataset.rep_mapping`
-WHERE chain_id=@chain AND brand_id=@brand
-        AND area_id NOT IN UNNEST(@excluded_areas)
-        AND deleted_flag=@active_flag
-        AND partition_date BETWEEN @start_date AND @end_date
-GROUP BY 1,2,3
+WHERE chain_id = @chain
+    AND brand_id = @brand
+    AND area_id NOT IN UNNEST(@excluded_areas)
+    AND deleted_flag = @active_flag
+    AND partition_date BETWEEN @start_date AND @end_date
+GROUP BY 1, 2, 3;
 ```
 
 地域コード変換は原SQLの複数分岐を省略しているため、このまま実行しない。原資料では開始月曜・終了日曜を指定。
 
 #### 参考SQL 2（マスク版）
 
+指定断面の販売集約マスタからREP販売集約との対応を取得する。
+
 ```sql
-SELECT DISTINCT business_id, sales_group_id,
+SELECT DISTINCT
+    business_id,
+    sales_group_id,
     CONCAT(display_code, group_type) AS sales_group_code,
-    sales_group_name, rep_sales_group_id
+    sales_group_name,
+    rep_sales_group_id
 FROM `project.dataset.sales_group_master`(@snapshot)
-WHERE deleted_flag=@active_flag
+WHERE deleted_flag = @active_flag;
 ```
 
 #### 参考SQL 3（マスク版）
 
+指定断面の販売集約と計画集約の対応を取得し、暫定ルールで最大IDを選ぶ。
+
 ```sql
-SELECT DISTINCT business_id,sales_group_id,season_year,season_id,planning_group_id
+SELECT DISTINCT
+    business_id,
+    sales_group_id,
+    season_year,
+    season_id,
+    planning_group_id
 FROM `project.dataset.planning_sales_link`(@snapshot)
-WHERE deleted_flag=@active_flag AND business_id=@business
-    AND season_year=@year AND season_id IN UNNEST(@seasons)
+WHERE deleted_flag = @active_flag
+    AND business_id = @business
+    AND season_year = @year
+    AND season_id IN UNNEST(@seasons)
 QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY business_id,season_year,season_id,sales_group_id
+    PARTITION BY
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id
     ORDER BY planning_group_id DESC
-)=1
+) = 1;
 ```
 
 最大IDを最新とみなすのは原資料の暫定案。対応の多重度・有効期間は別途確認する。
@@ -408,7 +531,9 @@ SELECT
     h.business_id,
     d.order_line_id,
     h.order_date,
-    a.sku_id
+    a.sku_id,
+    d.order_qty,
+    h.order_status
 FROM source_order_header AS h
 JOIN source_order_detail AS d
     USING (business_id, order_id)
@@ -419,7 +544,7 @@ WHERE h.is_valid_order = TRUE
     AND d.is_valid_line = TRUE;
 ```
 
-有効フラグは業務承認済みの条件から生成する想定。item_key は色・サイズ・レングスを含む正規化済みキーの仮称。属性の時点整合性も確認する。
+有効フラグは業務承認済みの条件から生成する想定。item_key は色・サイズ・レングスを含む正規化済みキーの仮称。属性の時点整合性も確認する。order_qty と order_status は正規化済みの仮の列名。
 
 `sku_sales_bridge`：発注週時点のSKUと販売集約の対応候補を保持する。複数候補を勝手に1件に絞らない。
 
@@ -454,24 +579,43 @@ flowchart LR
 発注ヘッダーと明細を発注キーで結合し、色・サイズ・レングスを含むSKUを確定。削除・発注種別・状態・数量条件は業務承認済みの設定を使う。拒否・取消を無条件に有効としない。
 
 ```sql
--- order_events: validated unique order line, sku_id, order_date.
+-- 発注明細とSKU対応履歴から直接対応を取得
 WITH candidates AS (
-    SELECT o.order_line_id,o.business_id,
-    DATE_TRUNC(o.order_date,WEEK(MONDAY)) AS order_week,
-    b.season_year,b.season_id,b.sales_group_id
-    FROM order_events o
-    LEFT JOIN sku_sales_bridge b
-    ON o.business_id=b.business_id AND o.sku_id=b.sku_id
-    AND DATE_TRUNC(o.order_date,WEEK(MONDAY))=b.link_week
-), distinct_links AS (
-    SELECT DISTINCT * FROM candidates WHERE sales_group_id IS NOT NULL
-), resolved AS (
-    SELECT * FROM distinct_links
-    QUALIFY COUNT(*) OVER(PARTITION BY business_id,order_line_id)=1
+    SELECT
+        o.order_line_id,
+        o.business_id,
+        DATE_TRUNC(o.order_date, WEEK(MONDAY)) AS order_week,
+        b.season_year,
+        b.season_id,
+        b.sales_group_id
+    FROM order_events AS o
+    LEFT JOIN sku_sales_bridge AS b
+        ON o.business_id = b.business_id
+        AND o.sku_id = b.sku_id
+        AND DATE_TRUNC(o.order_date, WEEK(MONDAY)) = b.link_week
+),
+distinct_links AS (
+    SELECT DISTINCT *
+    FROM candidates
+    WHERE sales_group_id IS NOT NULL
+),
+resolved AS (
+    -- 対応が一意な明細のみ（未対応・多重対応は別途監査）
+    SELECT *
+    FROM distinct_links
+    QUALIFY COUNT(*) OVER (
+        PARTITION BY business_id, order_line_id
+    ) = 1
 )
-SELECT business_id,season_year,season_id,sales_group_id,order_week,
+SELECT
+    business_id,
+    season_year,
+    season_id,
+    sales_group_id,
+    order_week,
     TRUE AS has_order
-FROM resolved GROUP BY 1,2,3,4,5;
+FROM resolved
+GROUP BY 1, 2, 3, 4, 5;
 ```
 
 直接対応なしは別途代替経路で検証。複数対応・未対応の明細を監査台帳に残す。発注データが完全で紐付けが解決済みの場合のみ、対応なしを発注なしとする。週次断面との結合は同一事業・年・シーズン・販売集約・月曜。事後分析であり、予測入力に未来の発注を使わない。
@@ -542,20 +686,40 @@ LEFT JOIN aggregate_orders AS o
 usage_panel はCPP連携対象のみ、キー一意。発注状態・数量の完全性を先に確認する。
 
 ```sql
-SELECT business_id,season_year,season_id,snapshot_date,
-    COUNT(*) AS n, COUNTIF(used) AS used_n,
+SELECT
+    business_id,
+    season_year,
+    season_id,
+    snapshot_date,
+
+    -- 全対象の件数・数量
+    COUNT(*) AS n,
+    COUNTIF(used) AS used_n,
     SUM(plan_qty) AS total_qty,
-    SUM(IF(used,plan_qty,0)) AS used_qty,
+    SUM(IF(used, plan_qty, 0)) AS used_qty,
+
+    -- 当週発注ありの件数・数量
     COUNTIF(has_order) AS order_n,
     COUNTIF(has_order AND used) AS order_used_n,
-    SUM(IF(has_order,official_qty,0)) AS order_qty,
-    SUM(IF(has_order AND used,official_qty,0)) AS order_used_qty,
-    SAFE_DIVIDE(COUNTIF(used),COUNT(*)) AS count_rate,
-    SAFE_DIVIDE(SUM(IF(used,plan_qty,0)),SUM(plan_qty)) AS qty_rate,
-    SAFE_DIVIDE(COUNTIF(has_order AND used),COUNTIF(has_order)) AS order_count_rate,
-    SAFE_DIVIDE(SUM(IF(has_order AND used,official_qty,0)),
-    SUM(IF(has_order,official_qty,0))) AS order_qty_rate
-FROM usage_panel GROUP BY 1,2,3,4;
+    SUM(IF(has_order, official_qty, 0)) AS order_qty,
+    SUM(IF(has_order AND used, official_qty, 0)) AS order_used_qty,
+
+    -- 4種類の活用率
+    SAFE_DIVIDE(COUNTIF(used), COUNT(*)) AS count_rate,
+    SAFE_DIVIDE(
+        SUM(IF(used, plan_qty, 0)),
+        SUM(plan_qty)
+    ) AS qty_rate,
+    SAFE_DIVIDE(
+        COUNTIF(has_order AND used),
+        COUNTIF(has_order)
+    ) AS order_count_rate,
+    SAFE_DIVIDE(
+        SUM(IF(has_order AND used, official_qty, 0)),
+        SUM(IF(has_order, official_qty, 0))
+    ) AS order_qty_rate
+FROM usage_panel
+GROUP BY 1, 2, 3, 4;
 ```
 
 ### 3-3. 切り口
