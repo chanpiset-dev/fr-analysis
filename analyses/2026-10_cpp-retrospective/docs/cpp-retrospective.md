@@ -798,6 +798,166 @@ flowchart TD
 | usage_panel | 同 eligible_groups | 活用判定、発注有無、数量 | eligible_groups、aggregate_usage、aggregate_orders（3-2） |
 | usage_summary | 事業・年・シーズン・断面・属性 | 分子、分母、率 | usage_panel（3-2） |
 
+##### カラム定義・取得元（補足）
+
+以下は現行SQL案に対応する分析用カラムの一覧。物理カラム名は未確認であり、`source_` で始まる入力も仮称。元カラム欄に中間テーブル名がある場合は論理名であり、物理名ではない。現SQLにない項目は未出力と明記する。同名の plan_qty でも週別と集約単位では粒度が異なる。実際の型・取得条件は実装前に確認する。
+
+**`plan_snapshot`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `season_year` | 対象年 | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `season_id` | シーズン | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `sales_group_id` | 販売集約ID | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `snapshot_date` | 計画取得断面日 | ―（新規生成） | TVF呼出し時の指定日を付与 |
+| `target_week` | 計画対象週 | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `adjustment_index` | 意思入れ指数 | 要確認 | 販売集約の計画履歴TVFから取得（仮称） |
+| `promo_flag` | 限定有無 | 要確認 | TVFの限定期間指標が正かを判定する想定。既存フラグ有無・変換方法要確認 |
+| `markdown_flag` | 売変有無 | 要確認 | TVFの値引率が正かを判定する想定。既存フラグ有無・変換方法要確認 |
+| `plan_qty` | 週別計画数量 | 要確認 | TVFから取得する案。列の存在・数量定義要確認 |
+
+**`eligible_groups`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | 要確認 | source_cpp_linksから取得（仮称） |
+| `season_year` | 対象年 | 要確認 | source_cpp_linksから取得（仮称） |
+| `season_id` | シーズン | 要確認 | source_cpp_linksから取得（仮称） |
+| `sales_group_id` | 販売集約ID | 要確認 | source_cpp_linksから取得（仮称） |
+| `snapshot_date` | 計画取得断面日 | 要確認 | source_cpp_linksから取得（仮称） |
+| `sales_start_week` | 販売開始週 | 要確認 | source_group_attributesから取得（仮称） |
+| `sales_end_week` | 販売終了週 | 要確認 | source_group_attributesから取得（仮称） |
+| `plan_qty` | 集約単位の計画数量 | 要確認 | source_group_attributesから取得（仮称） |
+| `official_qty` | 集約単位のオフィシャル計画数量 | 要確認 | source_group_attributesから取得（仮称） |
+| `cpp_linked` | CPP連携有無 | 要確認 | source_cpp_links の抽出条件。現SQLでは出力しない |
+| `未定（部門・コアカテゴリ等）` | 分析用属性 | 要確認 | 属性情報から取得予定。現SQLでは未出力 |
+
+**`expected_weeks`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | eligible_groups.business_id | 引き継ぎ |
+| `season_year` | 対象年 | eligible_groups.season_year | 引き継ぎ |
+| `season_id` | シーズン | eligible_groups.season_id | 引き継ぎ |
+| `sales_group_id` | 販売集約ID | eligible_groups.sales_group_id | 引き継ぎ |
+| `snapshot_date` | 計画取得断面日 | eligible_groups.snapshot_date | 引き継ぎ |
+| `target_week` | 計画対象週 | ―（新規生成） | 販売開始週から終了週まで7日間隔で生成 |
+| `adjustment_index` | 意思入れ指数 | plan_snapshot.adjustment_index | 引き継ぎ |
+| `promo_flag` | 限定有無 | plan_snapshot.promo_flag | 引き継ぎ |
+| `markdown_flag` | 売変有無 | plan_snapshot.markdown_flag | 引き継ぎ |
+| `plan_qty` | 週別計画数量 | plan_snapshot.plan_qty | 引き継ぎ |
+
+**`weekly_adjustment`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | expected_weeks.business_id | 引き継ぎ |
+| `season_year` | 対象年 | expected_weeks.season_year | 引き継ぎ |
+| `season_id` | シーズン | expected_weeks.season_id | 引き継ぎ |
+| `sales_group_id` | 販売集約ID | expected_weeks.sales_group_id | 引き継ぎ |
+| `snapshot_date` | 計画取得断面日 | expected_weeks.snapshot_date | 引き継ぎ |
+| `target_week` | 計画対象週 | expected_weeks.target_week | 引き継ぎ |
+| `adjustment_index` | 意思入れ指数 | expected_weeks.adjustment_index | 引き継ぎ |
+| `promo_flag` | 限定有無 | expected_weeks.promo_flag | 引き継ぎ |
+| `markdown_flag` | 売変有無 | expected_weeks.markdown_flag | 引き継ぎ |
+| `plan_qty` | 週別計画数量 | expected_weeks.plan_qty | 引き継ぎ |
+| `prev_index` | 前週の指数 | ―（新規生成） | LAG(adjustment_index) |
+| `prev_week` | 前週の日付 | ―（新規生成） | LAG(target_week) |
+| `run_id` | 連続区間ID | ―（新規生成） | 指数変化または週の非連続で区間を更新し累積 |
+| `run_length` | 同一指数の連続週数 | ―（新規生成） | 区間内の行数。指数NULLならNULL |
+| `manual_flag` | 意思入れ有無 | ―（新規生成） | 3条件のいずれかに該当すれば0、それ以外1（品質確認済み入力） |
+| `未定（各条件の個別フラグ）` | 判定理由 | ―（新規生成予定） | 現SQLでは個別列を出力しない |
+
+**`aggregate_usage`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | weekly_adjustment.business_id | 引き継ぎ |
+| `season_year` | 対象年 | weekly_adjustment.season_year | 引き継ぎ |
+| `season_id` | シーズン | weekly_adjustment.season_id | 引き継ぎ |
+| `sales_group_id` | 販売集約ID | weekly_adjustment.sales_group_id | 引き継ぎ |
+| `snapshot_date` | 計画取得断面日 | weekly_adjustment.snapshot_date | 引き継ぎ |
+| `n` | 全対象週数 | ―（新規生成） | COUNT(*) |
+| `a` | 意思入れあり週数 | ―（新規生成） | COUNTIF(manual_flag = 1) |
+| `adjustment_rate` | 意思入れ率 | ―（新規生成） | a ÷ n |
+| `used` | 活用有無 | ―（新規生成） | a = 0（暫定案） |
+
+**`order_events`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | 要確認 | source_order_headerから取得（仮称） |
+| `order_date` | 発注日 | 要確認 | source_order_headerから取得（仮称） |
+| `order_status` | 発注状態 | 要確認 | source_order_headerから取得（仮称） |
+| `order_line_id` | 発注明細ID | 要確認 | source_order_detailから取得（仮称） |
+| `order_qty` | 発注数量 | 要確認 | source_order_detailから取得（仮称） |
+| `sku_id` | SKU識別子 | 要確認 | source_sku_attributesから取得（仮称） |
+| `order_id` | 発注キー | 要確認 | ヘッダー・明細の結合用。出力しない |
+| `item_key` | 商品属性結合キー | 要確認 | 明細と属性の結合用。構成・生成方法要確認。出力しない |
+| `is_valid_order / is_valid_line` | 有効発注・明細フラグ | 要確認 | 承認済み業務条件から生成する想定。出力しない |
+
+**`sku_sales_bridge`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | 要確認 | source_sku_sales_historyから取得（仮称） |
+| `link_week` | 対応履歴の対象週 | 要確認 | source_sku_sales_historyから取得（仮称） |
+| `sku_id` | SKU識別子 | 要確認 | source_sku_sales_historyから取得（仮称） |
+| `season_year` | 対象年 | 要確認 | source_sku_sales_historyから取得（仮称） |
+| `season_id` | シーズン | 要確認 | source_sku_sales_historyから取得（仮称） |
+| `sales_group_id` | 販売集約ID | 要確認 | source_sku_sales_historyから取得（仮称） |
+
+**`aggregate_orders`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | order_events.business_id | 引き継ぎ |
+| `season_year` | 対象年 | sku_sales_bridge.season_year | 引き継ぎ |
+| `season_id` | シーズン | sku_sales_bridge.season_id | 引き継ぎ |
+| `sales_group_id` | 販売集約ID | sku_sales_bridge.sales_group_id | 引き継ぎ |
+| `order_week` | 発注週 | ―（新規生成） | order_events.order_date を月曜始まりの週に変換 |
+| `has_order` | 発注有無 | ―（新規生成） | 一意に紐付いた発注明細が存在する集約・週にTRUEを付与 |
+| `未定（紐付け品質）` | 未対応・多重対応等 | ―（新規生成予定） | 監査台帳で管理する想定。現SQLでは未出力 |
+
+**`usage_panel`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | eligible_groups.business_id | 引き継ぎ |
+| `season_year` | 対象年 | eligible_groups.season_year | 引き継ぎ |
+| `season_id` | シーズン | eligible_groups.season_id | 引き継ぎ |
+| `sales_group_id` | 販売集約ID | eligible_groups.sales_group_id | 引き継ぎ |
+| `snapshot_date` | 計画取得断面日 | eligible_groups.snapshot_date | 引き継ぎ |
+| `sales_start_week` | 販売開始週 | eligible_groups.sales_start_week | 引き継ぎ |
+| `sales_end_week` | 販売終了週 | eligible_groups.sales_end_week | 引き継ぎ |
+| `plan_qty` | 集約単位の計画数量 | eligible_groups.plan_qty | 引き継ぎ |
+| `official_qty` | 集約単位のオフィシャル計画数量 | eligible_groups.official_qty | 引き継ぎ |
+| `used` | 活用有無 | aggregate_usage.used | 引き継ぎ |
+| `has_order` | 当週発注有無 | aggregate_orders.has_order | 同一集約・断面週で左結合。完全性確認済みの場合のみNULLをFALSEに変換 |
+
+**`usage_summary`**
+
+| 分析用カラム | 業務上の意味 | 元カラム名・参照列 | 取得・生成方法 |
+|---|---|---|---|
+| `business_id` | 事業 | usage_panel.business_id | 引き継ぎ |
+| `season_year` | 対象年 | usage_panel.season_year | 引き継ぎ |
+| `season_id` | シーズン | usage_panel.season_id | 引き継ぎ |
+| `snapshot_date` | 計画取得断面日 | usage_panel.snapshot_date | 引き継ぎ |
+| `n` | 対象集約数 | ―（新規生成） | COUNT(*) |
+| `used_n` | 活用あり集約数 | ―（新規生成） | COUNTIF(used) |
+| `total_qty` | 全対象計画数量 | ―（新規生成） | SUM(plan_qty) |
+| `used_qty` | 活用あり計画数量 | ―（新規生成） | used がTRUEの plan_qty を合計 |
+| `order_n` | 当週発注あり集約数 | ―（新規生成） | COUNTIF(has_order) |
+| `order_used_n` | 当週発注ありかつ活用あり集約数 | ―（新規生成） | COUNTIF(has_order AND used) |
+| `order_qty` | 当週発注ありオフィシャル計画数量 | ―（新規生成） | has_order がTRUEの official_qty を合計。発注数量ではない |
+| `order_used_qty` | 当週発注ありかつ活用ありオフィシャル計画数量 | ―（新規生成） | has_order と used がTRUEの official_qty を合計 |
+| `count_rate` | 件数活用率 | ―（新規生成） | used_n ÷ n |
+| `qty_rate` | 数量活用率 | ―（新規生成） | used_qty ÷ total_qty |
+| `order_count_rate` | 発注あり件数活用率 | ―（新規生成） | order_used_n ÷ order_n |
+| `order_qty_rate` | 発注あり数量活用率 | ―（新規生成） | order_used_qty ÷ order_qty |
+| `未定（部門・コアカテゴリ等）` | 追加集計軸 | 要確認 | 現SQLのGROUP BYには未追加 |
+
 ##### データ品質管理（業務判定とは別）
 
 - 対象週の欠落、指数・限定・売変フラグのNULL、キー重複、販売期間不明・対象週ゼロを検出する。
