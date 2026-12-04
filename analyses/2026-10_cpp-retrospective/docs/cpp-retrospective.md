@@ -87,6 +87,8 @@ flowchart TD
 
 断面を指定して販売集約の計画履歴TVFを取得する。計画集約の方は使わない（ユーザが実際に見ている画面と数値が異なるため）。
 
+以下のSQLに登場する英語のテーブル名・カラム名は公開用の仮称。実在する物理名ではない。分析用データはCTE・View・Tableのいずれで保持するか実装時に決める。各SQLは未検証のテンプレートであり、単独で実行できる完成版ではない。
+
 #### TVF取得（SQL案）
 
 - 原資料：販売集約の計画履歴TVFを使用。計画集約の計画値は利用者画面と異なるため代用しない。
@@ -99,34 +101,107 @@ flowchart TD
 DECLARE start_date DATE DEFAULT DATE '2027-01-04';
 DECLARE end_date DATE DEFAULT DATE '2027-03-29';
 FOR s IN (
- SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
+    SELECT d FROM UNNEST(GENERATE_DATE_ARRAY(
    start_date,end_date,INTERVAL 7 DAY)) d
 ) DO
- EXECUTE IMMEDIATE FORMAT("""
- CREATE TEMP TABLE stage AS
- SELECT DATE '%s' AS snapshot_date,
+    EXECUTE IMMEDIATE FORMAT("""
+    CREATE TEMP TABLE stage AS
+    SELECT DATE '%s' AS snapshot_date,
    business_id, season_year, season_id, sales_group_id,
-   target_week, adjustment_index, promo_flag, markdown_flag
- FROM `project.dataset.plan_history_tvf`('%s')
- """,CAST(s.d AS STRING),CAST(s.d AS STRING));
- ASSERT (SELECT COUNT(*) FROM stage)>0 AS 'Check empty snapshot';
- ASSERT NOT EXISTS (
- SELECT 1 FROM stage GROUP BY business_id,season_year,season_id,
- sales_group_id,snapshot_date,target_week HAVING COUNT(*)>1
- ) AS 'Duplicate key';
- BEGIN TRANSACTION;
- DELETE FROM `project.dataset.plan_snapshot` WHERE snapshot_date=s.d;
- INSERT INTO `project.dataset.plan_snapshot`
- (snapshot_date,business_id,season_year,season_id,sales_group_id,
- target_week,adjustment_index,promo_flag,markdown_flag)
- SELECT snapshot_date,business_id,season_year,season_id,sales_group_id,
- target_week,adjustment_index,promo_flag,markdown_flag FROM stage;
- COMMIT TRANSACTION;
- DROP TABLE stage;
+   target_week, adjustment_index, promo_flag, markdown_flag, plan_qty
+    FROM `project.dataset.plan_history_tvf`('%s')
+    """,CAST(s.d AS STRING),CAST(s.d AS STRING));
+    ASSERT (SELECT COUNT(*) FROM stage)>0 AS 'Check empty snapshot';
+    ASSERT NOT EXISTS (
+    SELECT 1 FROM stage GROUP BY business_id,season_year,season_id,
+    sales_group_id,snapshot_date,target_week HAVING COUNT(*)>1
+    ) AS 'Duplicate key';
+    BEGIN TRANSACTION;
+    DELETE FROM `project.dataset.plan_snapshot` WHERE snapshot_date=s.d;
+    INSERT INTO `project.dataset.plan_snapshot`
+    (snapshot_date,business_id,season_year,season_id,sales_group_id,
+    target_week,adjustment_index,promo_flag,markdown_flag,plan_qty)
+    SELECT snapshot_date,business_id,season_year,season_id,sales_group_id,
+    target_week,adjustment_index,promo_flag,markdown_flag,plan_qty FROM stage;
+    COMMIT TRANSACTION;
+    DROP TABLE stage;
 END FOR;
 ```
 
 数量・属性は別途 eligible_groups に同断面で取得。実装時に原データの数量列も保存する。取得監査には日付・件数・状態・取得版を残す。
+
+#### 対象集約の生成（SQL案）
+
+入力：CPP連携履歴と販売期間・属性・数量の断面情報。物理名・連携条件・数量定義は要確認。以下の `source_cpp_links` と `source_group_attributes` は必要な項目を揃えた仮の入力であり、実在テーブルではない。
+
+出力：`eligible_groups`（販売集約×断面で1行）。両入力のキー一意性と未対応を事前確認する。販売開始・終了週は月曜に統一済みと仮定する。
+
+```sql
+SELECT
+    c.business_id,
+    c.season_year,
+    c.season_id,
+    c.sales_group_id,
+    c.snapshot_date,
+    a.sales_start_week,
+    a.sales_end_week,
+    a.plan_qty,
+    a.official_qty
+FROM source_cpp_links AS c
+LEFT JOIN source_group_attributes AS a
+    USING (
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        snapshot_date
+    )
+WHERE c.cpp_linked = TRUE;
+```
+
+例：集約AがCPP連携済みなら対象に含める。属性が欠損していても行を残し、品質確認で修復する。
+
+#### 対象週の生成（SQL案）
+
+入力：`eligible_groups` と `plan_snapshot`。販売期間の各月曜を生成して計画履歴を左結合する。出力：`expected_weeks`（販売集約×断面×対象週）。例：3週間の販売期間に計画が2週分しかなければ、欠損週を含め3行を保持する。
+
+```sql
+WITH target_weeks AS (
+    SELECT
+        g.business_id,
+        g.season_year,
+        g.season_id,
+        g.sales_group_id,
+        g.snapshot_date,
+        target_week
+    FROM eligible_groups AS g
+    CROSS JOIN UNNEST(
+        GENERATE_DATE_ARRAY(
+            g.sales_start_week,
+            g.sales_end_week,
+            INTERVAL 7 DAY
+        )
+    ) AS target_week
+)
+SELECT
+    t.*,
+    p.adjustment_index,
+    p.promo_flag,
+    p.markdown_flag,
+    p.plan_qty
+FROM target_weeks AS t
+LEFT JOIN plan_snapshot AS p
+    USING (
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        snapshot_date,
+        target_week
+    );
+```
+
+販売期間の欠損・逆転・キー重複は週生成前に確認する。
 
 ### 2-2. 意思入れアリ集約の判定方法（案）
 
@@ -170,14 +245,22 @@ flowchart TD
 
 原資料の暫定案は「意思入れ率が0%以上」の集約を意思入れアリとする。これは0%も含むため、活用の定義と矛盾する。確定前の確認事項として残す。以下の補足SQL案・合成例では従来V2の0%超を仮採用する。
 
-販売集約 $`i`$ の対象週数 $`N`$、意思入れあり週数 $`a`$ とする（$`N>0`$）。
+意思入れ率 = 意思入れあり週数 ÷ 全対象週数。
 
-```math
-r_i=\frac{a}{N}.
-```
+- 0%：活用あり。
+- 0%超：活用なし（暫定案）。
 
-- $`r_i=0`$：意思入れなし（活用あり）。
-- $`r_i>0`$：意思入れあり（活用なし）。
+計算の流れ：前週の指数と日付を取得し（prev）、同じ指数が7日間隔で続く区間にIDを付け（islands）、区間の行数を数える（runs）。最後に3条件で判定する。出力は weekly_adjustment。
+
+| 週 | 指数 | 前週指数 | 区間ID | 連続週数 | 判定 |
+|---|---:|---:|---:|---:|---|
+| W1 | 1.00 | NULL | 1 | 1 | なし |
+| W2 | 1.25 | 1.00 | 2 | 3 | なし |
+| W3 | 1.25 | 1.25 | 2 | 3 | なし |
+| W4 | 1.25 | 1.25 | 2 | 3 | なし |
+| W5 | 0.80 | 1.25 | 3 | 1 | あり |
+
+限定・売変なしの合成例。
 
 #### 週別判定（SQL案）
 
@@ -185,47 +268,49 @@ eligible_groups から販売期間の全月曜を生成し、plan_snapshot を�
 
 ```sql
 WITH prev AS (
- SELECT *,
- LAG(adjustment_index) OVER w AS prev_index,
- LAG(target_week) OVER w AS prev_week
- FROM expected_weeks
- WINDOW w AS (PARTITION BY business_id,season_year,season_id,
- sales_group_id,snapshot_date ORDER BY target_week)
+    SELECT *,
+    LAG(adjustment_index) OVER w AS prev_index,
+    LAG(target_week) OVER w AS prev_week
+    FROM expected_weeks
+    WINDOW w AS (PARTITION BY business_id,season_year,season_id,
+    sales_group_id,snapshot_date ORDER BY target_week)
 ), islands AS (
- SELECT *, SUM(IF(adjustment_index IS NOT NULL
+    SELECT *, SUM(IF(adjustment_index IS NOT NULL
    AND adjustment_index=prev_index
    AND DATE_DIFF(target_week,prev_week,DAY)=7,0,1))
- OVER (PARTITION BY business_id,season_year,season_id,
- sales_group_id,snapshot_date ORDER BY target_week
- ROWS UNBOUNDED PRECEDING) AS run_id
- FROM prev
+    OVER (PARTITION BY business_id,season_year,season_id,
+    sales_group_id,snapshot_date ORDER BY target_week
+    ROWS UNBOUNDED PRECEDING) AS run_id
+    FROM prev
 ), runs AS (
- SELECT *, IF(adjustment_index IS NULL,NULL,
- COUNT(*) OVER(PARTITION BY business_id,season_year,season_id,
- sales_group_id,snapshot_date,run_id)) AS run_length
- FROM islands
+    SELECT *, IF(adjustment_index IS NULL,NULL,
+    COUNT(*) OVER(PARTITION BY business_id,season_year,season_id,
+    sales_group_id,snapshot_date,run_id)) AS run_length
+    FROM islands
 )
 SELECT *,
- CASE WHEN (adjustment_index>@lower AND adjustment_index<@upper)
- OR run_length>=@min_run OR promo_flag OR markdown_flag THEN 0
- ELSE 1 END AS manual_flag
+    CASE WHEN (adjustment_index>@lower AND adjustment_index<@upper)
+    OR run_length>=@min_run OR promo_flag OR markdown_flag THEN 0
+    ELSE 1 END AS manual_flag
 FROM runs;
 ```
 
 欠測がある断面は修復・再取得後に判定する。欠測を第3の業務分類にしない。
 
+入力：weekly_adjustment。全対象週数と意思入れあり週数を数え、意思入れ率を計算する。出力：aggregate_usage（販売集約×断面）。例：5週中1週なら20%、暫定ルールでは活用なし。
+
 #### 集約判定（SQL案）
 
 ```sql
 WITH counts AS (
- SELECT business_id,season_year,season_id,sales_group_id,snapshot_date,
- COUNT(*) AS n, COUNTIF(manual_flag=1) AS a
- FROM weekly_adjustment
- GROUP BY 1,2,3,4,5
+    SELECT business_id,season_year,season_id,sales_group_id,snapshot_date,
+    COUNT(*) AS n, COUNTIF(manual_flag=1) AS a
+    FROM weekly_adjustment
+    GROUP BY 1,2,3,4,5
 )
 SELECT *,
- SAFE_DIVIDE(a,n) AS adjustment_rate,
- a=0 AS used
+    SAFE_DIVIDE(a,n) AS adjustment_rate,
+    a=0 AS used
 FROM counts;
 ```
 
@@ -257,17 +342,17 @@ flowchart LR
 
 ```sql
 SELECT
-  CASE /* 原資料の地域コード変換表：非公開 */ 
+        CASE /* 原資料の地域コード変換表：非公開 */ 
     WHEN area_id IN UNNEST(@area_codes) THEN @business_code
     ELSE @other_code END AS business_id,
-  DATE_TRUNC(DATE_ADD(partition_date, INTERVAL 6 DAY), WEEK(SUNDAY)) AS week_start,
-  rep_sales_group_id,
-  MAX(planning_group_code) AS planning_group_code
+        DATE_TRUNC(DATE_ADD(partition_date, INTERVAL 6 DAY), WEEK(SUNDAY)) AS week_start,
+        rep_sales_group_id,
+        MAX(planning_group_code) AS planning_group_code
 FROM `project.dataset.rep_mapping`
 WHERE chain_id=@chain AND brand_id=@brand
-  AND area_id NOT IN UNNEST(@excluded_areas)
-  AND deleted_flag=@active_flag
-  AND partition_date BETWEEN @start_date AND @end_date
+        AND area_id NOT IN UNNEST(@excluded_areas)
+        AND deleted_flag=@active_flag
+        AND partition_date BETWEEN @start_date AND @end_date
 GROUP BY 1,2,3
 ```
 
@@ -277,8 +362,8 @@ GROUP BY 1,2,3
 
 ```sql
 SELECT DISTINCT business_id, sales_group_id,
- CONCAT(display_code, group_type) AS sales_group_code,
- sales_group_name, rep_sales_group_id
+    CONCAT(display_code, group_type) AS sales_group_code,
+    sales_group_name, rep_sales_group_id
 FROM `project.dataset.sales_group_master`(@snapshot)
 WHERE deleted_flag=@active_flag
 ```
@@ -289,10 +374,10 @@ WHERE deleted_flag=@active_flag
 SELECT DISTINCT business_id,sales_group_id,season_year,season_id,planning_group_id
 FROM `project.dataset.planning_sales_link`(@snapshot)
 WHERE deleted_flag=@active_flag AND business_id=@business
- AND season_year=@year AND season_id IN UNNEST(@seasons)
+    AND season_year=@year AND season_id IN UNNEST(@seasons)
 QUALIFY ROW_NUMBER() OVER (
- PARTITION BY business_id,season_year,season_id,sales_group_id
- ORDER BY planning_group_id DESC
+    PARTITION BY business_id,season_year,season_id,sales_group_id
+    ORDER BY planning_group_id DESC
 )=1
 ```
 
@@ -311,6 +396,45 @@ QUALIFY ROW_NUMBER() OVER (
 | 1 | 各断面週で対象集約ごとに意思入れ・発注の有無を判定（2-2） |
 | 2 | 断面週ごとに活用率を算出 |
 | 3 | プレ〜インの推移を可視化 |
+
+#### 発注明細と紐付け参照の生成（SQL案）
+
+入力名はすべて仮称。実際の発注キー、SKU生成方法、有効状態、対応履歴の取得元は要確認。以下は必要な項目を正規化済みと仮定した処理例。未対応や重複は別途監査し、解決前に発注なしと判定しない。
+
+`order_events`：ヘッダーと明細を事業・発注キーで結合し、属性からSKUを取得する。出力は発注明細1行につき1行。
+
+```sql
+SELECT
+    h.business_id,
+    d.order_line_id,
+    h.order_date,
+    a.sku_id
+FROM source_order_header AS h
+JOIN source_order_detail AS d
+    USING (business_id, order_id)
+LEFT JOIN source_sku_attributes AS a
+    ON d.business_id = a.business_id
+    AND d.item_key = a.item_key
+WHERE h.is_valid_order = TRUE
+    AND d.is_valid_line = TRUE;
+```
+
+有効フラグは業務承認済みの条件から生成する想定。item_key は色・サイズ・レングスを含む正規化済みキーの仮称。属性の時点整合性も確認する。
+
+`sku_sales_bridge`：発注週時点のSKUと販売集約の対応候補を保持する。複数候補を勝手に1件に絞らない。
+
+```sql
+SELECT DISTINCT
+    business_id,
+    link_week,
+    sku_id,
+    season_year,
+    season_id,
+    sales_group_id
+FROM source_sku_sales_history;
+```
+
+例：SKU-Aが発注週に集約Aに対応する場合、その発注明細を集約Aに紐付ける。直接対応なしの代替経路は業務仕様確認後に追加する。
 
 #### 発注紐付け（SQL案）
 
@@ -332,21 +456,21 @@ flowchart LR
 ```sql
 -- order_events: validated unique order line, sku_id, order_date.
 WITH candidates AS (
- SELECT o.order_line_id,o.business_id,
- DATE_TRUNC(o.order_date,WEEK(MONDAY)) AS order_week,
- b.season_year,b.season_id,b.sales_group_id
- FROM order_events o
- LEFT JOIN sku_sales_bridge b
- ON o.business_id=b.business_id AND o.sku_id=b.sku_id
- AND DATE_TRUNC(o.order_date,WEEK(MONDAY))=b.link_week
+    SELECT o.order_line_id,o.business_id,
+    DATE_TRUNC(o.order_date,WEEK(MONDAY)) AS order_week,
+    b.season_year,b.season_id,b.sales_group_id
+    FROM order_events o
+    LEFT JOIN sku_sales_bridge b
+    ON o.business_id=b.business_id AND o.sku_id=b.sku_id
+    AND DATE_TRUNC(o.order_date,WEEK(MONDAY))=b.link_week
 ), distinct_links AS (
- SELECT DISTINCT * FROM candidates WHERE sales_group_id IS NOT NULL
+    SELECT DISTINCT * FROM candidates WHERE sales_group_id IS NOT NULL
 ), resolved AS (
- SELECT * FROM distinct_links
- QUALIFY COUNT(*) OVER(PARTITION BY business_id,order_line_id)=1
+    SELECT * FROM distinct_links
+    QUALIFY COUNT(*) OVER(PARTITION BY business_id,order_line_id)=1
 )
 SELECT business_id,season_year,season_id,sales_group_id,order_week,
- TRUE AS has_order
+    TRUE AS has_order
 FROM resolved GROUP BY 1,2,3,4,5;
 ```
 
@@ -363,13 +487,7 @@ FROM resolved GROUP BY 1,2,3,4,5;
 
 発注ありの母集団もCPP連携集約に限定。数量は発注数量ではない。計画数量とオフィシャル計画数量は別列で保持し、取得元・期間を確認する。
 
-対象集合 $`U`$、活用あり集合 $`Y\subseteq U`$、非負重み $`w_i`$（件数なら1、数量なら該当計画数量）とする。
-
-```math
-R=\frac{\sum_{i\in Y}w_i}{\sum_{i\in U}w_i}.
-```
-
-$`R`$ は活用率。分母が正の場合に算出する。発注あり指標では $`U`$ を当週発注ありのCPP連携集約に限定する。
+活用率 = 活用あり集約の件数または数量 ÷ 対象集約の件数または数量。分母が正の場合のみ算出する。発注あり指標では当週発注ありのCPP連携集約に限定する。
 
 数量指標は重要度の高い集約で使われているかを見るためのもの。
 
@@ -389,24 +507,54 @@ Aの第7週のみ限定、他は全て限定・売変なし。全対象CPP連携
 
 件数 3/5=60%、数量 400/1000=40%、発注あり件数 2/3=66.7%、発注あり数量 300/600=50%。数量規模の大きい集約で活用が低い可能性を確認する。
 
+#### 活用率計算用データの生成（SQL案）
+
+入力：eligible_groups、aggregate_usage、aggregate_orders。対象集約を基準に活用判定と当週発注を結合する。出力：usage_panel（販売集約×断面）。例：集約Aの活用なし、当週発注あり、計画数量300を1行にまとめる。
+
+```sql
+SELECT
+    g.*,
+    u.used,
+    COALESCE(o.has_order, FALSE) AS has_order
+FROM eligible_groups AS g
+LEFT JOIN aggregate_usage AS u
+    USING (
+        business_id,
+        season_year,
+        season_id,
+        sales_group_id,
+        snapshot_date
+    )
+LEFT JOIN aggregate_orders AS o
+    ON g.business_id = o.business_id
+    AND g.season_year = o.season_year
+    AND g.season_id = o.season_id
+    AND g.sales_group_id = o.sales_group_id
+    AND g.snapshot_date = o.order_week;
+```
+
+発注なしへの変換は発注取得・紐付けの完全性が確認済みの場合のみ使用する。活用判定の欠損は修復してから集計する。
+
+4指標の集計では、件数・数量それぞれの分子と分母を保持する。出力は usage_summary。
+
 #### 4指標の集計（SQL案）
 
 usage_panel はCPP連携対象のみ、キー一意。発注状態・数量の完全性を先に確認する。
 
 ```sql
 SELECT business_id,season_year,season_id,snapshot_date,
- COUNT(*) AS n, COUNTIF(used) AS used_n,
- SUM(plan_qty) AS total_qty,
- SUM(IF(used,plan_qty,0)) AS used_qty,
- COUNTIF(has_order) AS order_n,
- COUNTIF(has_order AND used) AS order_used_n,
- SUM(IF(has_order,official_qty,0)) AS order_qty,
- SUM(IF(has_order AND used,official_qty,0)) AS order_used_qty,
- SAFE_DIVIDE(COUNTIF(used),COUNT(*)) AS count_rate,
- SAFE_DIVIDE(SUM(IF(used,plan_qty,0)),SUM(plan_qty)) AS qty_rate,
- SAFE_DIVIDE(COUNTIF(has_order AND used),COUNTIF(has_order)) AS order_count_rate,
- SAFE_DIVIDE(SUM(IF(has_order AND used,official_qty,0)),
- SUM(IF(has_order,official_qty,0))) AS order_qty_rate
+    COUNT(*) AS n, COUNTIF(used) AS used_n,
+    SUM(plan_qty) AS total_qty,
+    SUM(IF(used,plan_qty,0)) AS used_qty,
+    COUNTIF(has_order) AS order_n,
+    COUNTIF(has_order AND used) AS order_used_n,
+    SUM(IF(has_order,official_qty,0)) AS order_qty,
+    SUM(IF(has_order AND used,official_qty,0)) AS order_used_qty,
+    SAFE_DIVIDE(COUNTIF(used),COUNT(*)) AS count_rate,
+    SAFE_DIVIDE(SUM(IF(used,plan_qty,0)),SUM(plan_qty)) AS qty_rate,
+    SAFE_DIVIDE(COUNTIF(has_order AND used),COUNTIF(has_order)) AS order_count_rate,
+    SAFE_DIVIDE(SUM(IF(has_order AND used,official_qty,0)),
+    SUM(IF(has_order,official_qty,0))) AS order_qty_rate
 FROM usage_panel GROUP BY 1,2,3,4;
 ```
 
@@ -473,17 +621,18 @@ flowchart TD
  L --> M[usage_summary]
 ```
 
-| テーブル | キー（論理） | 主な列 |
-|---|---|---|
-| plan_snapshot | 事業・年・シーズン・販売集約・断面・週 | 指数、限定、売変、計画数量 |
-| eligible_groups | 同上（週なし） | CPP連携、販売開始終了週、属性、両数量 |
-| expected_weeks | 同 plan_snapshot | 全対象週 |
-| weekly_adjustment | 同 plan_snapshot | 連続週数、各条件、判定 |
-| order_events | 発注明細の一意キー | SKU、事業、発注日、数量、状態 |
-| sku_sales_bridge | 事業・発注週・SKU・販売集約 | 対応履歴 |
-| aggregate_orders | 事業・年・シーズン・販売集約・発注週 | 発注有無、紐付け品質 |
-| usage_panel | 同 eligible_groups | 活用判定、発注有無、数量 |
-| usage_summary | 事業・年・シーズン・断面・属性 | 分子、分母、率 |
+| テーブル（仮称） | キー（論理） | 主な列 | 取得元・生成方法 |
+|---|---|---|---|
+| plan_snapshot | 事業・年・シーズン・販売集約・断面・週 | 指数、限定、売変、計画数量 | 計画履歴TVF（2-1） |
+| eligible_groups | 同上（週なし） | CPP連携、販売開始終了週、属性、両数量 | CPP連携・属性情報（2-1、取得元要確認） |
+| expected_weeks | 同 plan_snapshot | 全対象週 | eligible_groups と plan_snapshot（2-1） |
+| weekly_adjustment | 同 plan_snapshot | 連続週数、各条件、判定 | expected_weeks（2-2） |
+| aggregate_usage | 事業・年・シーズン・販売集約・断面 | 意思入れ率、活用有無 | weekly_adjustment（2-2） |
+| order_events | 発注明細の一意キー | SKU、事業、発注日、数量、状態 | 発注ヘッダー・明細・属性（3-1） |
+| sku_sales_bridge | 事業・発注週・SKU・販売集約 | 対応履歴 | SKU対応履歴（3-1、取得元要確認） |
+| aggregate_orders | 事業・年・シーズン・販売集約・発注週 | 発注有無、紐付け品質 | order_events と sku_sales_bridge（3-1） |
+| usage_panel | 同 eligible_groups | 活用判定、発注有無、数量 | eligible_groups、aggregate_usage、aggregate_orders（3-2） |
+| usage_summary | 事業・年・シーズン・断面・属性 | 分子、分母、率 | usage_panel（3-2） |
 
 ##### データ品質管理（業務判定とは別）
 
@@ -551,13 +700,7 @@ flowchart TD
 - 異常の判定基準：【未定】
 - 2-3の限定・売変・欠品を考慮する。
 
-**補足指標案（原資料の確定指標ではない）：** 共通観測週 $`W`$、評価週 $`E\subseteq W`$、予測 $`f`$、補正実績 $`y`$（非負、共通週内総量正）として、全共通週で規格化：
-
-```math
-D=\sum_{t\in E}\left|\frac{f(t)}{\sum_{s\in W}f(s)}-\frac{y(t)}{\sum_{s\in W}y(s)}\right|.
-```
-
-Eのみで規格化する案も感度比較。初期から実需期への伸び、ピーク数・位置も検証する。
+**補足指標案（原資料の確定指標ではない）：** 予測と補正実績を共通観測週の各総量で割り、週別構成比を計算する。評価対象週について構成比の差の絶対値を合計する。両系列の総量は正とする。評価対象週だけで構成比を計算する案も感度比較。初期から実需期への伸び、ピーク数・位置も検証する。
 
 ![合成波形例](figures/case-1.svg)
 
