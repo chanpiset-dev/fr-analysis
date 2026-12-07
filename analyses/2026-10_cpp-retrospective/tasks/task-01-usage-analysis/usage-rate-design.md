@@ -83,26 +83,32 @@ sku_bridge は bu_cd、item_cd、color_cd、size_cd、length_cd、link_week（�
 
 ```mermaid
 erDiagram
-    週別販売計画 }|--|| 断面別販売計画 : "販売週を集計"
-    販売集約SKU対応マスタ ||--o{ SKU別発注明細 : "事業・SKU・対応週"
-    SKU別発注明細 }|--|| 週別販売集約発注 : "販売集約・週へ集計"
-    断面別販売計画 |o--o| 週別販売集約発注 : "共通3キーで結合"
-    断面別販売計画 ||--|| 活用率算出用データ : "計画を基準に保持"
-    断面別販売計画 {
+    PLAN_WEEKLY["週別販売計画"]
+    PLAN_AGG["断面別販売計画"]
+    SKU_BRIDGE["販売集約SKU対応マスタ"]
+    ORDER_LINES["SKU別発注明細"]
+    ORDER_AGG["週別販売集約発注"]
+    USAGE_PANEL["活用率算出用データ"]
+    PLAN_WEEKLY }|--|| PLAN_AGG : "販売週を集計"
+    SKU_BRIDGE ||--o{ ORDER_LINES : "事業・SKU・対応週"
+    ORDER_LINES }|--|| ORDER_AGG : "販売集約・週へ集計"
+    PLAN_AGG |o..o| ORDER_AGG : "共通3キーで結合"
+    PLAN_AGG ||--|| USAGE_PANEL : "計画を基準に保持"
+    PLAN_AGG {
       string bu_cd PK
       string sls_sum_id PK
       date snapshot_date PK
       bool used
       numeric plan_qty
     }
-    週別販売集約発注 {
+    ORDER_AGG {
       string bu_cd PK
       string sls_sum_id PK
       date order_week PK
       numeric order_qty
       bool has_order
     }
-    活用率算出用データ {
+    USAGE_PANEL {
       string bu_cd PK
       string sls_sum_id PK
       date snapshot_date PK
@@ -116,13 +122,13 @@ PKは複合論理キー。対応履歴の一意性と対象範囲を検証した
 
 ### ER図の読み方
 
-| 記号 | 意味 |
-|---|---|
-| `||` | 必ず1行 |
-| `o|` | 0または1行 |
-| `o{` | 0行以上 |
-| `|{` | 1行以上 |
-| PK | 複合主キーの構成列 |
+- `||`：必ず1行（1対1）
+- `o|`：0または1行
+- `o{`：0行以上（0対多）
+- `|{`：1行以上（1対多）
+- `PK`：主キー。複数のPK列を組み合わせて1行を特定する。
+
+例えば、断面別販売計画1行には複数の販売週が対応する。一方、集計後の発注は同じ事業・販売集約・断面週に最大1行だけ対応する。
 
 図の日本語名はSQLの論理名に対応する。週別販売計画 = plan_weekly、断面別販売計画 = plan_agg、販売集約SKU対応マスタ = sku_bridge、SKU別発注明細 = order_lines、週別販売集約発注 = order_agg、活用率算出用データ = usage_panel。
 
