@@ -24,15 +24,18 @@ flowchart TD
   subgraph O[発注側]
     D[発注ヘッダー] --> H[SKU別発注明細]
     E[発注明細] --> H
-    F[単品マスタ *_itm] --> H
-    G[色・サイズ・レングスマスタ] --> H
+    G["SKU構成マスタ<br/>単品 *_itm・色 *_cl・サイズ *_sz・レングス *_le"] --> H
     H --> I[SKUから販売集約へ変換]
-    M[SKU・販売集約対応] --> I
+    M["販売集約・SKU紐付けマスタ<br/>*_skus_in_sls_sku"] --> I
     I --> J[事業・販売集約・発注作成週別集計]
   end
   C --> K[事業・販売集約・断面週でLEFT JOIN]
   J --> K
-  K --> L[4種類の活用率]
+  K --> L[活用率算出用データ]
+  L --> R1[全体・件数]
+  L --> R2[全体・数量]
+  L --> R3[発注あり・件数]
+  L --> R4[発注あり・数量]
 ```
 
 ## 3. 入力テーブル・カラム
@@ -80,26 +83,26 @@ sku_bridge は bu_cd、item_cd、color_cd、size_cd、length_cd、link_week（�
 
 ```mermaid
 erDiagram
-    PLAN_WEEKLY }|--|| PLAN_AGG : "販売週を集計"
-    SKU_BRIDGE ||--o{ ORDER_LINES : "事業・SKU・対応週"
-    ORDER_LINES }|--|| ORDER_AGG : "販売集約・週へ集計"
-    PLAN_AGG ||--o| ORDER_AGG : "共通3キーで結合"
-    PLAN_AGG ||--|| USAGE_PANEL : "計画を基準に保持"
-    PLAN_AGG {
+    週別販売計画 }|--|| 断面別販売計画 : "販売週を集計"
+    販売集約SKU対応マスタ ||--o{ SKU別発注明細 : "事業・SKU・対応週"
+    SKU別発注明細 }|--|| 週別販売集約発注 : "販売集約・週へ集計"
+    断面別販売計画 |o--o| 週別販売集約発注 : "共通3キーで結合"
+    断面別販売計画 ||--|| 活用率算出用データ : "計画を基準に保持"
+    断面別販売計画 {
       string bu_cd PK
       string sls_sum_id PK
       date snapshot_date PK
       bool used
       numeric plan_qty
     }
-    ORDER_AGG {
+    週別販売集約発注 {
       string bu_cd PK
       string sls_sum_id PK
       date order_week PK
       numeric order_qty
       bool has_order
     }
-    USAGE_PANEL {
+    活用率算出用データ {
       string bu_cd PK
       string sls_sum_id PK
       date snapshot_date PK
@@ -110,6 +113,22 @@ erDiagram
 ```
 
 PKは複合論理キー。対応履歴の一意性と対象範囲を検証した場合の関係。計画なしの発注は別途監査し、活用率の母集団には加えない。
+
+### ER図の読み方
+
+| 記号 | 意味 |
+|---|---|
+| `||` | 必ず1行 |
+| `o|` | 0または1行 |
+| `o{` | 0行以上 |
+| `|{` | 1行以上 |
+| PK | 複合主キーの構成列 |
+
+図の日本語名はSQLの論理名に対応する。週別販売計画 = plan_weekly、断面別販売計画 = plan_agg、販売集約SKU対応マスタ = sku_bridge、SKU別発注明細 = order_lines、週別販売集約発注 = order_agg、活用率算出用データ = usage_panel。
+
+計画と発注は集計後に共通3キーで最大1対1。計画のみ、発注のみのキーも存在し得る。計画を母集団とするためLEFT JOINを採用する。INNER JOINでは発注情報のない計画が消え、全体活用率の母集団が変わる。発注取得・対応の完全性確認後に限り未結合を発注なしとする。
+
+マスタ名は公開用に部分マスク。レングスマスタの接尾辞は今回提示された表記を使用し、物理名は実装時に確認する。
 
 ## 5. ダミーデータと一連のSQL
 
