@@ -40,25 +40,35 @@
 
 ```mermaid
 flowchart TD
-  subgraph P[計画側]
-    A[販売集約別計画履歴TVF] --> B[週別意思入れ判定]
-    B --> C[事業・販売集約・断面別計画]
-  end
   subgraph O[発注側]
-    D[発注ヘッダー] --> H[SKU別発注明細]
-    E[発注明細] --> H
-    G["SKU構成マスタ<br/>単品 *_itm・色 *_cl・サイズ *_sz・レングス *_le"] --> H
+    D[発注ヘッダー<br/>*_hdr] --> H[SKU別発注明細]
+    E[発注明細<br/>dtlc] --> H
+    G["SKUマスタ<br/>事業・単品 *_itm・色 *_cl・サイズ *_sz・レングス *_le"] --> H
     H --> I[SKUから販売集約へ変換]
     M["販売集約・SKU紐付けマスタ<br/>*_skus_in_sls_sku"] --> I
     I --> J[事業・販売集約・発注作成週別集計]
   end
+  subgraph P[計画側]
+    A[販売集約別計画履歴TVF<br/>*_pln_hist_wk_sls_sum_cdi] --> B[週別意思入れ判定]
+    B --> C[事業・販売集約・断面別計画]
+  end
+  
   C --> K[事業・販売集約・断面週でLEFT JOIN]
   J --> K
   K --> L[活用率算出用データ]
-  L --> R1[全体・件数]
-  L --> R2[全体・数量]
-  L --> R3[発注あり・件数]
-  L --> R4[発注あり・数量]
+  
+  subgraph R[活用率の指標]
+    direction LR
+    R1[全体・個数]
+    R2[全体・数量]
+    R3[発注あり・個数]
+    R4[発注あり・数量]
+  end
+
+  L --> R1
+  L --> R2
+  L --> R3
+  L --> R4
 ```
 
 ## 3. 入力テーブル・カラム
@@ -122,39 +132,53 @@ sku_bridge は bu_cd、item_cd、color_cd、size_cd、length_cd、link_week（�
 ## 4. ER図（論理モデル）
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 erDiagram
-    PLAN_WEEKLY["週別販売計画"]
-    PLAN_AGG["断面別販売計画"]
-    SKU_BRIDGE["販売集約SKU対応マスタ"]
+    direction TB
+
+    PLAN_WEEKLY["販売集約別計画履歴TVF<br/>*_pln_hist_wk_sls_sum_cdi"]
     ORDER_LINES["SKU別発注明細"]
+    SKU_BRIDGE["販売集約・SKU紐付けマスタ<br/>*_skus_in_sls_sku"]
+
+    PLAN_AGG["断面別販売計画"]
     ORDER_AGG["週別販売集約発注"]
+
     USAGE_PANEL["活用率算出用データ"]
-    PLAN_WEEKLY }|--|| PLAN_AGG : "販売週を集計"
-    SKU_BRIDGE ||--o{ ORDER_LINES : "事業・SKU・対応週"
-    ORDER_LINES }|--|| ORDER_AGG : "販売集約・週へ集計"
-    PLAN_AGG |o..o| ORDER_AGG : "共通3キーで結合"
+
+    PLAN_WEEKLY }|--|| PLAN_AGG : "事業・販売集約の意思入れ有無を集計"
+
+    ORDER_LINES }o..|| SKU_BRIDGE : "販売集約IDを取得"
+    ORDER_LINES }|--|| ORDER_AGG : "事業・販売集約の発注有無を集計"
+
     PLAN_AGG ||--|| USAGE_PANEL : "計画を基準に保持"
+    ORDER_AGG |o..o| USAGE_PANEL : "共通3キーでLEFT JOIN"
+
     PLAN_AGG {
-      string bu_cd PK
-      string sls_sum_id PK
-      date snapshot_date PK
-      bool used
-      numeric plan_qty
+        string bu_cd PK "事業"
+        string sls_sum_id PK "販売集約ID"
+        date if_mt_oprn_date PK "計画断面週(月曜)"
+        bool plan_used "意思入れ有無"
+        numeric sls_qty "計画数量"
     }
+
     ORDER_AGG {
-      string bu_cd PK
-      string sls_sum_id PK
-      date order_week PK
-      numeric order_qty
-      bool has_order
+        string bu_cd PK "事業"
+        string sls_sum_id PK "販売集約ID"
+        date ord_create_date PK "発注作成日(月曜週に変換)"
+        numeric ord_qty_pcs "発注合計数量"
+        bool has_order "発注有無"
     }
+
     USAGE_PANEL {
-      string bu_cd PK
-      string sls_sum_id PK
-      date snapshot_date PK
-      bool used
-      bool has_order
-      numeric plan_qty
+        string bu_cd PK "事業"
+        string sls_sum_id PK "販売集約ID"
+        date if_mt_oprn_date PK "計画断面日"
+        bool plan_used "意思入れ有無"
+        bool has_order "発注有無"
+        numeric sls_qty "計画数量"
     }
 ```
 
