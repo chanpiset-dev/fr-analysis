@@ -28,13 +28,13 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A[開始日・終了日] --> B[月曜断面一覧]
-    B --> C[断面を1件取得]
-    C --> D["計画履歴TVF<br/>*_pln_hist_wk_sls_sum_cdi"]
-    D --> E["INSERT<br/>plan_snapshotへ保存"]
-    E --> F{次の断面}
-    F -->|あり| C
-    F -->|なし| G[終了・活用率分析へ]
+    A["空の保存先テーブル作成<br/>CREATE TABLE plan_snapshot"]
+    A --> B["断面週一覧生成<br/>GENERATE_DATE_ARRAY"]
+    B --> C["断面別販売計画履歴取得<br/>TVF"]
+    C --> D["断面別販売計画履歴テーブルへ保存<br/>INSERT INTO plan_snapshot"]
+    D --> E{"次の断面？"}
+    E -->|Yes| C
+    E -->|No| F["全断面の保存完了<br/>plan_snapshot"]
 ```
 
 ## 3. テーブル設計
