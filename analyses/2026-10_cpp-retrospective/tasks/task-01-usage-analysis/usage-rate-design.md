@@ -73,7 +73,7 @@ flowchart TD
   L --> R4
 ```
 
-### 2.2 修正後（イヤーシーズン絞り込み追加）
+### 2.2 修正後（yrssn絞り込み追加）
 
 緑色は追加処理、オレンジ色は共通マスタ。既存の発注処理・意思入れ判定・4指標は維持する。
 
@@ -83,32 +83,39 @@ flowchart TD
         M["販売集約・SKU紐付けマスタ<br/>w1_skus_in_sls_sku"]
         G["SKUマスタ<br/>単品 *_itm<br/>色 *_cl・サイズ *_sz・レングス *_le"]
     end
+
     subgraph P["計画側"]
         A["販売集約別計画履歴TVF<br/>*_pln_hist_wk_sls_sum_cdi"]
         A --> A0["断面蓄積の計画履歴<br/>{plan_snapshot}"]
-        P1["断面・事業・販売集約・SKUの一覧"]
+
+        P1["事業・販売集約・SKUの一覧"]
         P1 --> P2["SKU属性情報を付与"]
         P2 --> P3["対象26SSで絞り込み<br/>yr_cd=2026<br/>ssn_cd IN (1,2)"]
-        P3 --> P4["対象販売集約一覧<br/>DISTINCT 断面・事業・販売集約"]
-        A0 --> P5["INNER JOIN<br/>断面・事業・販売集約"]
+        P3 --> P4["対象販売集約一覧<br/>DISTINCT 事業・販売集約"]
+
+        A0 --> P5["INNER JOIN<br/>事業・販売集約"]
         P4 --> P5
         P5 --> P6["26SS対象の週別販売計画"]
         P6 --> B["週別意思入れ判定"]
         B --> C["事業・販売集約・断面別計画"]
     end
+
     subgraph O["発注側"]
         D["発注ヘッダー<br/>*_hdr"] --> H["SKU別発注明細"]
         E["発注明細<br/>*_dtlc"] --> H
         H --> I["SKUから販売集約へ変換"]
         I --> J["事業・販売集約・発注作成週別集計"]
     end
-    M -->|計画断面時点のSKU対応| P1
+
+    M -->|販売集約に紐づくSKUを取得| P1
     M -->|発注週時点の販売集約対応| I
     G -->|商品属性・シーズン情報| P2
     G -->|SKU情報| H
+
     C --> K["事業・販売集約・断面週でLEFT JOIN"]
     J --> K
     K --> L["活用率算出用データ"]
+
     subgraph R["活用率の指標"]
         direction LR
         R1["全体・個数"]
@@ -116,10 +123,12 @@ flowchart TD
         R3["発注あり・個数"]
         R4["発注あり・数量"]
     end
+
     L --> R1
     L --> R2
     L --> R3
     L --> R4
+
     classDef added fill:#e8f5e9,stroke:#43a047,color:#1b5e20
     classDef shared fill:#fff3e0,stroke:#ef6c00,color:#78350f
     class A0,P1,P2,P3,P4,P5,P6 added
