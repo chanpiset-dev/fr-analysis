@@ -80,15 +80,15 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph S["共通マスタ"]
-        M["販売集約・SKU紐付けマスタ<br/>*_skus_in_sls_sku"]
+        M["販売集約・SKU紐付けマスタ<br/>w1_skus_in_sls_sku"]
         G["SKUマスタ<br/>単品 *_itm<br/>色 *_cl・サイズ *_sz・レングス *_le"]
     end
     subgraph P["計画側"]
         A["販売集約別計画履歴TVF<br/>*_pln_hist_wk_sls_sum_cdi"]
-        A --> A0["断面別販売計画履歴<br/>sales_plan_snapshot"]
-        A0 --> P1["断面・事業・販売集約・SKUの一覧"]
+        A --> A0["断面蓄積の計画履歴<br/>{plan_snapshot}"]
+        P1["断面・事業・販売集約・SKUの一覧"]
         P1 --> P2["SKU属性情報を付与"]
-        P2 --> P3["対象イヤーシーズンで絞り込み<br/>yr_ssn = 2026<br/>ssn_cd IN ('1', '2')"]
+        P2 --> P3["対象26SSで絞り込み<br/>yr_cd=2026<br/>ssn_cd IN (1,2)"]
         P3 --> P4["対象販売集約一覧<br/>DISTINCT 断面・事業・販売集約"]
         A0 --> P5["INNER JOIN<br/>断面・事業・販売集約"]
         P4 --> P5
