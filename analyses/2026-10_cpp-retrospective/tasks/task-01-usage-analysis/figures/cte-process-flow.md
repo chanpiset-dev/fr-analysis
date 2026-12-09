@@ -11,27 +11,36 @@ flowchart TB
     subgraph P["計画側"]
         A["販売集約別計画履歴TVF<br/>入力元"]
         A0["plan_snapshot<br/>断面蓄積済み"]
-        P1["target_sls_sum<br/>26SS対象販売集約"]
+        subgraph T["26SS対象販売集約の特定"]
+            P1["target_sls_sum<br/>属性JOIN・年シーズン絞り込み・DISTINCT"]
+        end
         P2["plan_filtered<br/>対象計画の抽出"]
-        P3["plan_lag<br/>前週情報付与"]
-        P4["plan_run_id<br/>連続区間の識別"]
-        P5["plan_run_length<br/>連続週数算出"]
-        P6["plan_weekly<br/>週別意思入れ判定"]
+        subgraph W["週別意思入れ判定"]
+            P3["plan_lag<br/>前週情報付与"]
+            P4["plan_run_id<br/>連続区間の識別"]
+            P5["plan_run_length<br/>連続週数算出"]
+            P6["plan_weekly<br/>週別意思入れ判定"]
+            P3 --> P4 --> P5 --> P6
+        end
         P7["plan_agg<br/>販売集約・断面別集計"]
         A --> A0 --> P2
         P1 --> P2
-        P2 --> P3 --> P4 --> P5 --> P6 --> P7
+        P2 --> P3
+        P6 --> P7
     end
     subgraph O["発注側"]
         D["発注ヘッダー"]
         E["発注明細"]
         O1["order_lines<br/>SKU別発注明細"]
         O2["order_mapped<br/>SKUから販売集約へ変換"]
-        O3["order_sku_agg<br/>SKU別発注数量合算"]
-        O4["order_agg<br/>販売集約・発注週別集計"]
+        subgraph Q["販売集約別の発注集計"]
+            O3["order_sku_agg<br/>SKU別発注数量合算"]
+            O4["order_agg<br/>販売集約・発注週別集計"]
+            O3 --> O4
+        end
         D --> O1
         E --> O1
-        O1 --> O2 --> O3 --> O4
+        O1 --> O2 --> O3
     end
     M --> P1
     G --> P1
@@ -53,6 +62,10 @@ flowchart TB
     class P1,P2,P3,P4,P5,P6,P7 plan
     class O1,O2,O3,O4 orders
     class K,R0,R1,R2 output
+    style W fill:#f0fdf4,stroke:#388e3c,stroke-width:2px,color:#1b5e20
+    style T fill:#f0fdf4,stroke:#388e3c,stroke-width:2px,color:#1b5e20
+    style Q fill:#eff6ff,stroke:#1976d2,stroke-width:2px,color:#0d47a1
+    style R fill:#faf5ff,stroke:#8e24aa,stroke-width:2px,color:#6a1b9a
 ```
 
 ## 設計書フローとの対応表
