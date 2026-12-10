@@ -31,10 +31,11 @@ def chart(fig, height=330, percent=False):
         legend=dict(orientation="h",y=1.02,yanchor="bottom",title_text=""),
         hoverlabel=dict(bgcolor=PANEL,font_color=INK))
     fig.update_xaxes(gridcolor=GRID)
+    fig.for_each_xaxis(lambda axis: axis.update(tickformat="%Y/%m") if axis.type=="date" else None)
     fig.update_yaxes(gridcolor=GRID)
     if percent:
         fig.update_yaxes(range=[0,1],tickformat=".0%")
-    st.plotly_chart(fig,use_container_width=True,config={"displaylogo":False})
+    st.plotly_chart(fig,use_container_width=True,config={"displaylogo":False,"displayModeBar":False})
 
 def metric_choice(key):
     return st.selectbox("活用率指標",list(METRICS),format_func=NAMES.get,key=key)
@@ -46,6 +47,10 @@ def detail(frame, filename):
         st.dataframe(display,use_container_width=True,hide_index=True,column_config=cfg)
         st.download_button("CSVをダウンロード",display.to_csv(index=False).encode("utf-8-sig"),filename)
 
+def number_mode(key, columns, cells):
+    mode=st.radio("数値表示",["自動","表示","非表示"],horizontal=True,key=key)
+    return mode=="表示" or (mode=="自動" and columns<=26 and cells<=260)
+
 def heatmap(x, dimension, m, key):
     n,d = METRICS[m]
     y = aggregate(x,[dimension,DATE])
@@ -53,13 +58,12 @@ def heatmap(x, dimension, m, key):
     h = y.pivot(index=dimension,columns=DATE,values=m).reindex(columns=weeks)
     def matrix(col):
         return y.pivot(index=dimension,columns=DATE,values=col).reindex(index=h.index,columns=weeks).values
-    mode = st.radio("セル内の数値",["自動","表示","非表示"],horizontal=True,key=key)
-    show = mode=="表示" or (mode=="自動" and len(weeks)<=26 and h.size<=260)
+    show = number_mode(key,len(weeks),h.size)
     z=h.values
     fig=go.Figure(go.Heatmap(z=np.where(np.isnan(z),1,np.nan),x=weeks,y=h.index,
         colorscale=[[0,"#596477"],[1,"#596477"]],showscale=False,hoverinfo="skip"))
     fig.add_trace(go.Heatmap(z=z,x=weeks,y=h.index,zmin=0,zmax=1,
-        colorscale=[[0,"#182d48"],[.5,"#3978b9"],[1,"#a8d9ff"]],
+        colorscale=[[0,"#e0efff"],[.5,"#629bd0"],[1,"#123e73"]],
         colorbar=dict(tickformat=".0%",title="活用率"),xgap=1,ygap=1,
         customdata=np.stack([matrix(n),matrix(d)],axis=-1),
         hovertemplate=LABELS[dimension]+": %{y}<br>断面: %{x|%Y/%m/%d}<br>活用率: %{z:.1%}<br>"+LABELS[n]+": %{customdata[0]:,.0f}<br>"+LABELS[d]+": %{customdata[1]:,.0f}<extra></extra>"))
@@ -68,7 +72,7 @@ def heatmap(x, dimension, m, key):
             for j,v in enumerate(row):
                 if np.isfinite(v):
                     fig.add_annotation(x=weeks[j],y=h.index[i],text=f"{v:.0%}",showarrow=False,
-                        font=dict(size=11 if len(weeks)<=16 else 9,color=BG if v>=.65 else INK))
+                        font=dict(size=11 if len(weeks)<=16 else 9,color=BG if v<.6 else INK))
     fig.update_xaxes(title="計画断面",tickformat="%y/%m/%d",nticks=min(12,len(weeks)))
     fig.update_yaxes(title=LABELS[dimension],autorange="reversed")
     chart(fig,height=max(300,100+len(h)*43))
@@ -76,7 +80,15 @@ def heatmap(x, dimension, m, key):
 
 st.title("CPP活用状況分析")
 st.caption("サンプルデータ")
-page=st.sidebar.radio("分析ページ",["事業別分析","部門別分析"])
+st.sidebar.markdown("### 分析メニュー")
+if "analysis_page" not in st.session_state:
+    st.session_state.analysis_page = "事業別分析"
+for name in ["事業別分析","部門別分析"]:
+    if st.sidebar.button(name, key="nav_"+name, use_container_width=True,
+                         type="primary" if st.session_state.analysis_page==name else "secondary"):
+        st.session_state.analysis_page=name
+        st.rerun()
+page=st.session_state.analysis_page
 x=load()
 st.sidebar.header("絞り込み")
 b=st.sidebar.multiselect("事業",sorted(x.bu_cd.unique()),default=sorted(x.bu_cd.unique()))
@@ -102,33 +114,39 @@ with st.expander("活用率の定義"):
     st.caption("件数は販売集約×計画断面の延べ件数。")
 
 if page=="部門別分析":
-    m=metric_choice("department_metric")
-    n,d=METRICS[m]
-    rank=aggregate(x,[DEPARTMENT]).sort_values(m,ascending=False,na_position="last")
-    valid=rank.dropna(subset=[m])
-    cols=st.columns(3)
-    if not valid.empty:
-        top,bottom=valid.iloc[0],valid.iloc[-1]
-        cols[0].metric("最高活用率",f"{top[m]:.1%}",help=str(top[DEPARTMENT]))
-        cols[0].caption(f"{top[DEPARTMENT]} ｜ {top[n]:,.0f} / {top[d]:,.0f}")
-        cols[1].metric("最低活用率",f"{bottom[m]:.1%}")
-        cols[1].caption(f"{bottom[DEPARTMENT]} ｜ {bottom[n]:,.0f} / {bottom[d]:,.0f}")
-        cols[2].metric("部門間の差",f"{(top[m]-bottom[m])*100:.1f} ポイント")
-    else:
-        for c,label in zip(cols,["最高活用率","最低活用率","部門間の差"]):
-            c.metric(label,"—")
-    st.subheader("部門 × 計画断面")
-    heatmap(x,DEPARTMENT,m,"department_labels")
+    scope=st.segmented_control("集計対象",["発注あり","全体"],default="発注あり",key="department_scope") or "発注あり"
+    metrics=[m for m in METRICS if m.startswith(scope)]
+    rank=aggregate(x,[DEPARTMENT])
+    for c,m in zip(st.columns(2),metrics):
+        valid=rank.dropna(subset=[m]).sort_values(m,ascending=False)
+        n,d=METRICS[m]
+        if valid.empty:
+            c.metric(NAMES[m]+"・最高","—")
+        else:
+            top=valid.iloc[0]
+            tied=valid.loc[valid[m].eq(top[m]),DEPARTMENT].astype(str)
+            c.metric(NAMES[m]+"・最高",f"{top[m]:.1%}")
+            c.caption("、".join(tied)+f" ｜ {top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点"))
     st.subheader("部門別ランキング（選択期間全体）")
-    fig=px.bar(rank,x=m,y=DEPARTMENT,orientation="h",hover_data=[n,d],labels=LABELS,
-        text=rank[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),color_discrete_sequence=["#73b6f4"])
-    fig.update_traces(textposition="auto")
-    fig.update_yaxes(autorange="reversed")
-    fig.update_xaxes(range=[0,1],tickformat=".0%")
-    chart(fig)
+    for c,m in zip(st.columns(2),metrics):
+        with c:
+            n,d=METRICS[m]
+            ordered=rank.sort_values(m,ascending=False,na_position="last")
+            st.markdown("**"+NAMES[m]+"**")
+            fig=px.bar(ordered,x=m,y=DEPARTMENT,orientation="h",hover_data=[n,d],labels=LABELS,
+                text=ordered[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),
+                color_discrete_sequence=["#73b6f4" if "個数" in m else "#52c5b2"])
+            fig.update_traces(textposition="auto")
+            fig.update_yaxes(autorange="reversed",title=None,showgrid=False)
+            fig.update_xaxes(range=[0,1],tickformat=".0%",title=None)
+            chart(fig)
+    fields=[DEPARTMENT]+[col for m in metrics for col in [m,*METRICS[m]]]
+    st.dataframe(rank.sort_values(metrics[0],ascending=False)[fields].rename(columns=LABELS),
+        hide_index=True,use_container_width=True,column_config={NAMES[m]:st.column_config.NumberColumn(format="percent") for m in metrics})
     st.caption("母数が少ない部門は活用率が変動しやすいため、件数・数量と併せて確認してください。")
-    st.dataframe(rank[[DEPARTMENT,m,n,d]].rename(columns=LABELS),hide_index=True,use_container_width=True,
-        column_config={NAMES[m]:st.column_config.NumberColumn(format="percent")})
+    st.subheader("部門 × 計画断面")
+    m=st.selectbox("活用率指標",metrics,format_func=NAMES.get,key="department_heat_metric")
+    heatmap(x,DEPARTMENT,m,"department_labels")
     detail(x,"department_summary.csv")
     st.stop()
 
@@ -154,7 +172,20 @@ fig=px.line(w.rename(columns=LABELS),x=LABELS[DATE],y=[LABELS[c] for c in ["tota
     labels={"value":"件数","variable":"区分"},color_discrete_sequence=["#a4b5cb","#73b6f4","#52c5b2"])
 chart(fig)
 st.subheader("活用・非活用の内訳")
-chart(px.bar(w,x=DATE,y=CATS,barmode="stack",labels={DATE:LABELS[DATE],"value":"件数","variable":"区分"},color_discrete_map=STATUS))
+shares=w.copy()
+shares[CATS]=w[CATS].div(w.total_count.replace(0,np.nan),axis=0)
+show=number_mode("composition_labels",len(w),len(w)*len(CATS))
+fig=go.Figure()
+for cat in CATS:
+    vals=shares[cat]
+    fig.add_bar(x=w[DATE],y=vals,name=cat,marker_color=STATUS[cat],
+        customdata=w[cat],text=[f"{v:.0%}" if show and pd.notna(v) and v>=.05 else "" for v in vals],
+        textposition="inside",textfont=dict(color=BG,size=10),
+        hovertemplate=cat+"<br>断面: %{x|%Y/%m/%d}<br>割合: %{y:.1%}<br>件数: %{customdata:,.0f}<extra></extra>")
+fig.update_layout(barmode="stack",uniformtext_minsize=9,uniformtext_mode="hide")
+fig.update_yaxes(title="割合")
+chart(fig,percent=True)
+st.caption("各断面の全対象件数に占める割合。小さい区分の数値はホバーで確認できます。")
 st.subheader("事業 × 計画断面")
 m=metric_choice("business_metric")
 heatmap(x,"bu_cd",m,"business_labels")
