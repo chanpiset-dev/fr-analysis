@@ -12,7 +12,7 @@ METRICS = {
 def generate(seed=42):
     rng = np.random.default_rng(seed)
     rows = []
-    for b in ["JP", "US", "KR", "EU", "AU"]:
+    for b in ["UQJP", "UQUS", "UQKR", "UQEU", "UQAU"]:
         for s, start, end in [
             ("25Su","2025-04-28","2025-09-29"),
             ("25Wi","2025-04-28","2026-03-30"),
@@ -23,12 +23,20 @@ def generate(seed=42):
                     manual = rng.random() < .35
                     order = rng.random() < .65
                     q = int(rng.integers(100,5000))
-                    rows.append((b,s,d,i,manual,order,q,int(rng.integers(10,1000)) if order else 0))
+                    rows.append((b,s,d,f"{s}-{i:03d}",manual,order,q,int(rng.integers(10,1000)) if order else 0))
     p = pd.DataFrame(rows,columns=KEYS+["sls_sum_id","plan_used","has_order","plan_qty","order_qty"])
     p["is_utilized"] = ~p.plan_used & p.has_order
     return p
 
 def summarize(p):
+    if p.duplicated(["bu_cd", "sls_sum_id", DATE]).any():
+        raise ValueError("Duplicate sales aggregation snapshot")
+    if p[["plan_used","has_order","is_utilized","plan_qty","order_qty"]].isna().any().any():
+        raise ValueError("Missing required values")
+    if not p.is_utilized.eq(~p.plan_used & p.has_order).all():
+        raise ValueError("Inconsistent utilization flags")
+    if (p[["plan_qty","order_qty"]] < 0).any().any():
+        raise ValueError("Negative quantity")
     x=p.assign(total_count=1, ordered_count=p.has_order.astype(int),
         utilized_count=p.is_utilized.astype(int), unadjusted_count=(~p.plan_used).astype(int),
         total_plan_qty=p.plan_qty, unadjusted_plan_qty=p.plan_qty.where(~p.plan_used,0),
@@ -47,3 +55,8 @@ def aggregate(x, keys):
     y["意思入れなし・発注なし"]=y.unadjusted_count-y.utilized_count
     y["意思入れあり・発注なし"]=y.total_count-y.ordered_count-y.unadjusted_count+y.utilized_count
     return y
+
+def heatmap_matrix(x, metric):
+    y = aggregate(x, ["bu_cd", DATE])
+    return y.pivot(index="bu_cd", columns=DATE, values=metric).reindex(
+        columns=pd.date_range(y[DATE].min(), y[DATE].max(), freq="W-MON"))
