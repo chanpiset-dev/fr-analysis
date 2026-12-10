@@ -3,6 +3,12 @@
 ## 1. 依頼と作業境界
 あなたは案件側の GitHub Copilot として、既存 Streamlit プロトタイプを業務環境へ移行する支援を行う。まず読み取り専用で案件リポジトリ、GCP構成、正式仕様、権限、既存CIを確認し、差分・設計・検証計画・費用・残課題を提示すること。ユーザー合意前にアプリ、SQL、インフラ、権限、デプロイを変更しない。顧客データや認証情報を外部・個人リポジトリへ転送しない。
 
+## 1.1 確定した担当分担（他の記述に優先）
+- ユーザー担当: sql/01_create_usage_panel.sql までを案件側で作成する。粒度は事業×販売集約ID×断面。イヤーシーズン（例26Su）、部門、件数・数量・活用判定に必要な値を含む。Copilotは01を読み取り、出力契約を確認するが変更しない。不足はユーザーに相談する。
+- Copilot担当: 同じsql/フォルダの02_calculate_usage_rate.sqlを作成・改訂し、Streamlit用集計をBigQuery側で実施する。基本粒度は事業×イヤーシーズン×部門×断面を候補とし、加算可能な分子・分母と4分類別計画数量を保持する。必要な集計粒度を設計し、重複集計を防ぐ。
+- Copilot担当: 02の集計結果を入力として既存dashboard/を本番化し、UI/UXを維持する。Streamlitではフィルターに応じた再集計・率の再計算・可視化を行う。原始パネルの読み込みを既定案としない。
+- Copilot担当: GCPデプロイ設計・検証。すべての実装はユーザー合意後。
+
 ## 2. 起点と現状
 - 参照元: chanpiset-dev/fr-analysis / analysis/2026-10-cpp-retrospective
 - UI最終確認済みコミット: ac4efedcbfd404532f29bfc18064a9e992ee4cea
@@ -35,7 +41,7 @@ Analyticsダークテーマ（背景 #111b2c、パネル #1c293c、主要文字 
 原始パネルの論理キー: bu_cd × sls_sum_id × if_mt_oprn_date。必須入力: bu_cd, sls_sum_id, if_mt_oprn_date, yr_ssn, department_cd, plan_used, has_order, is_utilized, plan_qty, order_qty。
 plan_used=true は意思入れあり。is_utilized = NOT plan_used AND has_order。発注ありは現行SQLでは同一販売集約・発注週のSKU別純発注数量が正のSKUが1つ以上。計画基準LEFT JOIN。断面週と発注作成週は月曜起点。週別意思入れなしは指数0.9超1.1未満、同一指数3週以上連続、限定または売変のOR。断面判定は現行SQLではLOGICAL_OR(plan_used)。正式閾値、対象販売期間、発注取消、負数量、マスタ時点、JOIN完全性を確認する。
 
-現行SQL 01_create_usage_panel.sql は yr_ssn と department_cd を出力しない。02_calculate_usage_rate.sql は事業×断面のみ。したがって既存出力をそのまま全ページに接続できない。案件側で属性マスタ・有効時点・一意性を確認し、部門・シーズン付与の多重JOINを防ぐ。複数属性に属する販売集約の扱いは合意必須。物理名を推測しない。
+現行SQL 01_create_usage_panel.sql は yr_ssn と department_cd を出力しない。02_calculate_usage_rate.sql は事業×断面のみ。したがって既存出力をそのまま全ページに接続できない。ユーザーが案件側の01で属性を付与する。Copilotは出力契約・一意性を確認し、不足や多重JOINの懸念はユーザーに報告する。複数属性に属する販売集約の扱いは合意必須。物理名を推測しない。
 
 ### 現行4指標（暫定）
 | 指標 | 分子 / 分母 |
@@ -50,7 +56,7 @@ plan_used=true は意思入れあり。is_utilized = NOT plan_used AND has_order
 集計済み入力の候補粒度: bu_cd × yr_ssn × department_cd × if_mt_oprn_date。加算可能な9列: total_count, ordered_count, utilized_count, unadjusted_count, total_plan_qty, unadjusted_plan_qty, utilized_plan_qty, ordered_qty, utilized_order_qty。加えて4分類別計画数量を保持すること。現行 app.py の数量内訳は generate() を直接再呼出ししており、load() だけ本番化するとダミーと実績が混在する重大な問題がある。全グラフを同一の本番データ契約に統一する。4分類は活用、意思入れあり・発注あり、意思入れなし・発注なし、意思入れあり・発注なし。数量内訳の分母は全計画数量。
 
 ## 5. BigQuery接続設計（提案段階）
-案件の正式なテーブル/ビュー/TVF、更新頻度、データ量、アクセス制約を調査。候補A: 原始パネルを読み込み既存summarizeを再利用。候補B: BigQuery側で加算可能な部門粒度集計を作り、Streamlitはaggregateのみ。費用・転送量・再現性・権限を比較して決定。google-cloud-bigquery等の追加依存は承認後。ADCと専用サービスアカウントを優先し、鍵ファイルをコミットしない。パラメータ化クエリ、必要列・期間のみ、パーティション絞り込み、dry run/maximum_bytes_billed、キャッシュTTLと更新時点を検討。ユーザー別権限がある場合は共有キャッシュによる漏えいを防ぐ。ローカル・検証・本番設定を分離する。
+案件の正式なテーブル/ビュー/TVF、更新頻度、データ量、アクセス制約を調査。確定方針: ユーザー作成の01出力を入力に、Copilotが02でBigQuery側の集計を実装し、Streamlitはその結果を読み込み再集計・可視化する。物理化方式、更新方法、必要な追加集計粒度は費用・転送量・再現性・権限を踏まえて提案する。google-cloud-bigquery等の追加依存は承認後。ADCと専用サービスアカウントを優先し、鍵ファイルをコミットしない。パラメータ化クエリ、必要列・期間のみ、パーティション絞り込み、dry run/maximum_bytes_billed、キャッシュTTLと更新時点を検討。ユーザー別権限がある場合は共有キャッシュによる漏えいを防ぐ。ローカル・検証・本番設定を分離する。
 
 ## 6. GCPデプロイ設計（提案段階）
 社内標準が最優先。Cloud Run + Artifact Registry + 承認済みCIを候補とし、既存基盤があれば再利用する。Streamlitは0.0.0.0と環境変数PORT（通常8080）で起動するコンテナを検討。認証済み社内ユーザーのみアクセスできる構成（組織のSSO/IAP等の対応方式を確認）。匿名公開を既定にしない。実行SAに必要最小限のBigQueryジョブ実行権限と対象データ読取権限を付与する案をレビュー。WebSocket、タイムアウト、同時接続、セッション状態、メモリ、コールドスタート、ログ、費用上限、ロールバックを検証。CSV出力もデータ持出しポリシーに従う。実際のプロジェクトID・リージョン・権限・公開先は未確定。
