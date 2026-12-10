@@ -17,7 +17,10 @@ LABELS = {"bu_cd":"事業","yr_ssn":"シーズン",DATE:"計画断面日",DEPART
 CATS = ["活用","意思入れあり・発注あり","意思入れなし・発注なし","意思入れあり・発注なし"]
 STATUS = dict(zip(CATS, ["#52c5b2","#e4bc70","#73b6f4","#8795aa"]))
 st.markdown("""<style>
-[data-testid="stMetric"] {background:#1c293c;border:1px solid #34445a;border-radius:10px;padding:16px;}
+[data-testid="stMetric"] {padding:0;}
+[data-testid="stSidebar"] a {color:#a4b5cb;text-decoration:none;}
+[data-testid="stSidebar"] a:hover {color:#73b6f4;}
+@media (max-width: 760px) { [data-testid="stHorizontalBlock"] {flex-wrap:wrap;} [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(100%, 260px);flex:1 1 260px;} }
 [data-testid="stMetricValue"] {font-variant-numeric:tabular-nums;color:#73b6f4;}
 [data-testid="stMetricLabel"] {color:#a4b5cb;}
 [data-testid="stSidebar"] h3 {color:#73b6f4;}
@@ -44,20 +47,39 @@ def chart(fig, height=330, percent=False):
         fig.update_yaxes(range=[0,1],tickformat=".0%")
     st.plotly_chart(fig,use_container_width=True,config={"displaylogo":False,"displayModeBar":False})
 
-def metric_choice(key):
-    return st.selectbox("活用率指標",list(METRICS),format_func=NAMES.get,key=key)
+def metric_choice(key, options=None):
+    return st.selectbox("指標",list(METRICS) if options is None else options,format_func=NAMES.get,key=key)
+
+def section(label, anchor):
+    st.subheader(label,anchor=anchor)
+
+def table_config(frame):
+    cfg={}
+    for col in frame.columns:
+        if col in NAMES.values():
+            cfg[col]=st.column_config.NumberColumn(format="percent")
+        elif pd.api.types.is_numeric_dtype(frame[col]):
+            cfg[col]=st.column_config.NumberColumn(format="localized")
+    return cfg
+
+def metric_card(column, label, value, caption):
+    with column:
+        with st.container(border=True):
+            st.metric(label,value)
+            st.caption(caption)
 
 def detail(frame, filename):
-    with st.expander("集計明細・CSVダウンロード"):
+    section("集計明細","detail")
+    with st.expander("明細を表示"):
         display = frame.rename(columns=LABELS).copy()
         if LABELS[DATE] in display:
             display[LABELS[DATE]]=pd.to_datetime(display[LABELS[DATE]]).dt.strftime("%Y/%m/%d")
-        cfg = {label:st.column_config.NumberColumn(label,format="percent") for label in NAMES.values()}
-        st.dataframe(display,use_container_width=True,hide_index=True,column_config=cfg)
+        display=display[[c for c in ["事業","シーズン","部門","計画断面日",*NAMES.values()] if c in display]+[c for c in display if c not in ["事業","シーズン","部門","計画断面日",*NAMES.values()]]]
+        st.dataframe(display,use_container_width=True,hide_index=True,column_config=table_config(display))
         st.download_button("CSVをダウンロード",display.to_csv(index=False).encode("utf-8-sig"),filename)
 
 def number_mode(key, columns, cells):
-    mode=st.radio("数値表示",["自動","表示","非表示"],horizontal=True,key=key)
+    mode=st.segmented_control("数値表示",["自動","表示","非表示"],default="自動",key=key) or "自動"
     return mode=="表示" or (mode=="自動" and columns<=26 and cells<=260)
 
 def heatmap(x, dimension, m, key):
@@ -81,9 +103,9 @@ def heatmap(x, dimension, m, key):
             for j,v in enumerate(row):
                 if np.isfinite(v):
                     fig.add_annotation(x=weeks[j],y=h.index[i],text=f"{v:.0%}",showarrow=False,
-                        font=dict(size=11 if len(weeks)<=16 else 9,color=BG if v<.6 else INK))
+                        font=dict(size=12 if len(weeks)<=16 else 10,color=BG if v<.6 else INK))
     fig.update_xaxes(title="計画断面",tickformat="%y/%m/%d",nticks=min(12,len(weeks)))
-    fig.update_yaxes(title=LABELS[dimension],autorange="reversed")
+    fig.update_yaxes(title=None,autorange="reversed")
     chart(fig,height=max(300,100+len(h)*43))
     if np.isnan(z).any():
         st.caption("灰色：データなし、または分母がゼロ。")
@@ -99,21 +121,41 @@ for name in ["事業別分析","部門別分析"]:
         st.session_state.analysis_page=name
         st.rerun()
 page=st.session_state.analysis_page
+sections = [("部門別ランキング","ranking"),("部門 × 計画断面","department-heat"),("集計明細","detail")] if page=="部門別分析" else [("全対象断面の活用率","overview"),("活用率の推移","trend"),("対象規模の推移","population"),("活用・非活用の内訳","composition"),("事業 × 計画断面","business-heat"),("事業・シーズン比較","comparison"),("集計明細","detail")]
+st.sidebar.markdown("### ページ内目次")
+for label,anchor in sections:
+    st.sidebar.markdown(f"[{label}](#{anchor})")
 x=load()
-st.sidebar.header("絞り込み")
-b=st.sidebar.multiselect("事業",sorted(x.bu_cd.unique()),default=sorted(x.bu_cd.unique()))
-s=st.sidebar.multiselect("シーズン",sorted(x.yr_ssn.unique()),default=["26Su"])
+st.sidebar.header("分析条件")
+businesses=sorted(x.bu_cd.unique())
+seasons=sorted(x.yr_ssn.unique())
+def reset_filters():
+    st.session_state["filter_bu"]=businesses
+    st.session_state["filter_season"]=["26Su"] if "26Su" in seasons else seasons
+    for key in list(st.session_state):
+        if key.startswith("dates-"):
+            del st.session_state[key]
+st.sidebar.button("初期化",on_click=reset_filters,use_container_width=True)
+def multi(label, options, default, key):
+    st.sidebar.caption(label)
+    left,right=st.sidebar.columns(2)
+    left.button("全選択",key=key+"_all",on_click=lambda:st.session_state.update({key:options}),use_container_width=True)
+    right.button("全解除",key=key+"_none",on_click=lambda:st.session_state.update({key:[]}),use_container_width=True)
+    return st.sidebar.multiselect(label,options,default=default,key=key,label_visibility="collapsed")
+b=multi("事業",businesses,businesses,"filter_bu")
+s=multi("シーズン",seasons,["26Su"] if "26Su" in seasons else seasons,"filter_season")
 x=x[x.bu_cd.isin(b)&x.yr_ssn.isin(s)]
 if x.empty:
-    st.info("事業とシーズンを選択してください。")
+    st.info("対象データがありません。分析条件を変更してください。")
     st.stop()
 lo,hi=x[DATE].min().date(),x[DATE].max().date()
-dates=st.sidebar.date_input("計画断面日",(lo,hi),min_value=lo,max_value=hi,key=f"dates-{lo}-{hi}")
+dates=st.sidebar.date_input("対象断面",(lo,hi),min_value=lo,max_value=hi,key=f"dates-{lo}-{hi}")
 if len(dates)!=2:
+    st.info("対象断面の開始日と終了日を指定してください。")
     st.stop()
 x=x[x[DATE].dt.date.between(*dates)]
 if x.empty:
-    st.info("対象データなし")
+    st.info("対象データがありません。分析条件を変更してください。")
     st.stop()
 st.header(page)
 st.caption(f"事業：{'、'.join(b)} ｜ シーズン：{'、'.join(s)} ｜ 計画断面：{dates[0]:%Y/%m/%d} ～ {dates[1]:%Y/%m/%d}")
@@ -131,43 +173,42 @@ if page=="部門別分析":
         valid=rank.dropna(subset=[m]).sort_values(m,ascending=False)
         n,d=METRICS[m]
         if valid.empty:
-            c.metric(NAMES[m]+"・最高","—")
+            metric_card(c,NAMES[m]+"・最高","—","対象なし")
         else:
             top=valid.iloc[0]
             tied=valid.loc[valid[m].eq(top[m]),DEPARTMENT].astype(str)
-            c.metric(NAMES[m]+"・最高",f"{top[m]:.1%}")
-            c.caption("、".join(tied)+f" ｜ {top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点"))
-    st.subheader("部門別ランキング（選択期間全体）")
+            metric_card(c,NAMES[m]+"・最高",f"{top[m]:.1%}","、".join(tied)+(f" ｜ {top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点") if len(tied)==1 else ""))
+    section("部門別ランキング","ranking")
+    order=st.segmented_control("並び順",["個別順位","共通順序"],default="個別順位",key="rank_order") or "個別順位"
     for c,m in zip(st.columns(2),metrics):
         with c:
             n,d=METRICS[m]
-            ordered=rank.sort_values(m,ascending=False,na_position="last")
+            ordered=rank.sort_values(metrics[0] if order=="共通順序" else m,ascending=False,na_position="last")
             st.markdown("**"+NAMES[m]+"**")
             fig=px.bar(ordered,x=m,y=DEPARTMENT,orientation="h",hover_data=[n,d],labels=LABELS,
                 text=ordered[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),
                 color_discrete_sequence=["#73b6f4" if "個数" in m else "#52c5b2"])
             fig.update_traces(textposition="auto",textfont_size=13)
-            fig.update_yaxes(autorange="reversed",title=None,showgrid=False)
+            fig.update_yaxes(autorange="reversed",title=None,showgrid=False,categoryorder="array",categoryarray=ordered[DEPARTMENT].tolist())
             fig.update_xaxes(range=[0,1],tickformat=".0%",title=None)
             chart(fig)
     fields=list(dict.fromkeys([DEPARTMENT]+[col for m in METRICS for col in [m,*METRICS[m]]]))
     st.dataframe(rank.sort_values(metrics[0],ascending=False)[fields].rename(columns=LABELS),
         hide_index=True,use_container_width=True,column_config={NAMES[m]:st.column_config.NumberColumn(format="percent") for m in METRICS})
-    st.subheader("部門 × 計画断面")
-    m=metric_choice("department_heat_metric")
+    section("部門 × 計画断面","department-heat")
+    m=metric_choice("department_heat_metric_"+scope,metrics)
     heatmap(x,DEPARTMENT,m,"department_labels")
     detail(x,"department_summary.csv")
     st.stop()
 
 x=aggregate(x,["bu_cd","yr_ssn",DATE])
 k=aggregate(x,[]).iloc[0]
-st.subheader("選択期間全体の活用率")
+section("全対象断面の活用率","overview")
 for c,m in zip(st.columns(4),METRICS):
     n,d=METRICS[m]
-    c.metric(NAMES[m],f"{k[m]:.1%}" if pd.notna(k[m]) else "—")
-    c.caption(f"{k[n]:,.0f} / {k[d]:,.0f} {'件' if '個数' in m else '点'}")
+    metric_card(c,NAMES[m],f"{k[m]:.1%}" if pd.notna(k[m]) else "—",f"{k[n]:,.0f} / {k[d]:,.0f} {'件' if '個数' in m else '点'}")
 trend=aggregate(x,[DATE,"bu_cd"])
-st.subheader("活用率の推移")
+section("活用率の推移","trend")
 for i in range(0,4,2):
     for c,m in zip(st.columns(2),list(METRICS)[i:i+2]):
         with c:
@@ -176,8 +217,8 @@ for i in range(0,4,2):
             fig.update_traces(marker_size=4)
             chart(fig,percent=True)
 w=aggregate(x,[DATE])
-st.subheader("対象規模の推移")
-basis=st.segmented_control("表示基準",["個数ベース","数量ベース"],default="個数ベース",key="population_basis") or "個数ベース"
+section("対象規模の推移","population")
+basis=st.segmented_control("集計基準",["個数ベース","数量ベース"],default="個数ベース",key="population_basis") or "個数ベース"
 fields=["total_count","ordered_count","utilized_count"] if basis=="個数ベース" else ["total_plan_qty","ordered_qty","utilized_plan_qty","utilized_order_qty"]
 fig=px.line(w.rename(columns=LABELS),x=LABELS[DATE],y=[LABELS[c] for c in fields],
     labels={"value":"件数" if basis=="個数ベース" else "数量（点）","variable":"区分"},
@@ -186,8 +227,8 @@ chart(fig)
 if basis=="数量ベース":
     st.caption("計画数量と発注数量は異なる数量です。大小関係は保証されません。")
 
-st.subheader("活用・非活用の内訳")
-basis=st.segmented_control("表示基準",["個数ベース","数量ベース"],default="個数ベース",key="composition_basis") or "個数ベース"
+section("活用・非活用の内訳","composition")
+basis=st.segmented_control("集計基準",["個数ベース","数量ベース"],default="個数ベース",key="composition_basis") or "個数ベース"
 if basis=="個数ベース":
     amounts=w.set_index(DATE)[CATS]
     unit="件"
@@ -212,10 +253,10 @@ fig.update_layout(barmode="stack",uniformtext_minsize=9,uniformtext_mode="hide",
 fig.update_yaxes(title="割合")
 chart(fig,percent=True)
 st.caption("分母：各断面の"+("全対象件数" if unit=="件" else "全計画数量"))
-st.subheader("事業 × 計画断面")
+section("事業 × 計画断面","business-heat")
 m=metric_choice("business_metric")
 heatmap(x,"bu_cd",m,"business_labels")
-st.subheader("事業・シーズン比較")
+section("事業・シーズン比較","comparison")
 scope=st.segmented_control("集計対象",["発注あり","全体"],default="発注あり",key="business_comparison_scope") or "発注あり"
 c=aggregate(x,["bu_cd","yr_ssn"])
 metrics=[m for m in METRICS if m.startswith(scope)]
