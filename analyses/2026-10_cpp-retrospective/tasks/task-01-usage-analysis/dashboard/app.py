@@ -21,6 +21,9 @@ st.markdown("""<style>
 [data-testid="stMetricValue"] {font-variant-numeric:tabular-nums;color:#73b6f4;}
 [data-testid="stMetricLabel"] {color:#a4b5cb;}
 [data-testid="stSidebar"] h3 {color:#73b6f4;}
+[data-testid="stHeadingWithActionElements"] h2 {font-size:1.65rem;}
+[data-testid="stHeadingWithActionElements"] h3 {font-size:1.3rem;}
+[data-testid="stVerticalBlock"] {gap:0.85rem;}
 </style>""", unsafe_allow_html=True)
 
 @st.cache_data
@@ -29,13 +32,14 @@ def load():
 
 def chart(fig, height=330, percent=False):
     fig.update_layout(template="plotly_dark", paper_bgcolor=PANEL, plot_bgcolor=PANEL,
-        font=dict(color=INK,size=12), height=height, margin=dict(l=25,r=25,t=35,b=30),
-        legend=dict(orientation="h",y=1.02,yanchor="bottom",title_text=""),
+        font=dict(color=INK,size=14), height=height, margin=dict(l=30,r=30,t=48,b=38),
+        legend=dict(orientation="h",y=1.02,yanchor="bottom",title_text="",font=dict(size=12)),
         hoverlabel=dict(bgcolor=PANEL,font_color=INK))
-    fig.update_xaxes(gridcolor=GRID)
+    fig.update_xaxes(gridcolor=GRID,tickfont=dict(size=12,color=MUTED),automargin=True)
     if any(pd.api.types.is_datetime64_any_dtype(pd.Series(trace.x)) for trace in fig.data if getattr(trace,"x",None) is not None):
-        fig.update_xaxes(tickformat="%y/%m/%d")
-    fig.update_yaxes(gridcolor=GRID)
+        values=sorted({pd.Timestamp(v) for trace in fig.data if getattr(trace,"x",None) is not None for v in trace.x})
+        fig.update_xaxes(tickformat="%y/%m/%d",tickmode="array",tickvals=values[::max(1,(len(values)+9)//10)])
+    fig.update_yaxes(gridcolor=GRID,tickfont=dict(size=12,color=MUTED),automargin=True)
     if percent:
         fig.update_yaxes(range=[0,1],tickformat=".0%")
     st.plotly_chart(fig,use_container_width=True,config={"displaylogo":False,"displayModeBar":False})
@@ -81,7 +85,8 @@ def heatmap(x, dimension, m, key):
     fig.update_xaxes(title="計画断面",tickformat="%y/%m/%d",nticks=min(12,len(weeks)))
     fig.update_yaxes(title=LABELS[dimension],autorange="reversed")
     chart(fig,height=max(300,100+len(h)*43))
-    st.caption("灰色：データなし、または分母がゼロ。複数事業・シーズンは分子・分母を合算。")
+    if np.isnan(z).any():
+        st.caption("灰色：データなし、または分母がゼロ。")
 
 st.title("CPP活用状況分析")
 st.caption("サンプルデータ")
@@ -116,7 +121,7 @@ st.markdown("**:green[活用]：意思入れなし、かつ発注あり**")
 with st.expander("活用率の定義"):
     for m,(n,d) in METRICS.items():
         st.markdown(f"**{NAMES[m]}**：{LABELS[n]} / {LABELS[d]}")
-    st.caption("件数は販売集約×計画断面の延べ件数。")
+    st.caption("件数は販売集約×計画断面の延べ件数。複数断面・事業・シーズンの活用率は分子・分母をそれぞれ合算して算出。")
 
 if page=="部門別分析":
     scope=st.segmented_control("集計対象",["発注あり","全体"],default="発注あり",key="department_scope") or "発注あり"
@@ -141,16 +146,15 @@ if page=="部門別分析":
             fig=px.bar(ordered,x=m,y=DEPARTMENT,orientation="h",hover_data=[n,d],labels=LABELS,
                 text=ordered[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),
                 color_discrete_sequence=["#73b6f4" if "個数" in m else "#52c5b2"])
-            fig.update_traces(textposition="auto")
+            fig.update_traces(textposition="auto",textfont_size=13)
             fig.update_yaxes(autorange="reversed",title=None,showgrid=False)
             fig.update_xaxes(range=[0,1],tickformat=".0%",title=None)
             chart(fig)
-    fields=[DEPARTMENT]+[col for m in metrics for col in [m,*METRICS[m]]]
+    fields=list(dict.fromkeys([DEPARTMENT]+[col for m in METRICS for col in [m,*METRICS[m]]]))
     st.dataframe(rank.sort_values(metrics[0],ascending=False)[fields].rename(columns=LABELS),
-        hide_index=True,use_container_width=True,column_config={NAMES[m]:st.column_config.NumberColumn(format="percent") for m in metrics})
-    st.caption("母数が少ない部門は活用率が変動しやすいため、件数・数量と併せて確認してください。")
+        hide_index=True,use_container_width=True,column_config={NAMES[m]:st.column_config.NumberColumn(format="percent") for m in METRICS})
     st.subheader("部門 × 計画断面")
-    m=st.selectbox("活用率指標",metrics,format_func=NAMES.get,key="department_heat_metric")
+    m=metric_choice("department_heat_metric")
     heatmap(x,DEPARTMENT,m,"department_labels")
     detail(x,"department_summary.csv")
     st.stop()
@@ -207,7 +211,7 @@ for cat in CATS:
 fig.update_layout(barmode="stack",uniformtext_minsize=9,uniformtext_mode="hide",legend_traceorder="normal")
 fig.update_yaxes(title="割合")
 chart(fig,percent=True)
-st.caption(("各断面の全対象件数" if unit=="件" else "各断面の全計画数量")+"に占める割合。小さい区分の数値はホバーで確認できます。")
+st.caption("分母：各断面の"+("全対象件数" if unit=="件" else "全計画数量"))
 st.subheader("事業 × 計画断面")
 m=metric_choice("business_metric")
 heatmap(x,"bu_cd",m,"business_labels")
