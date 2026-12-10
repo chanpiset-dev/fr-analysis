@@ -1,3 +1,4 @@
+from html import escape
 import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
@@ -18,6 +19,15 @@ CATS = ["活用","意思入れあり・発注あり","意思入れなし・発�
 STATUS = dict(zip(CATS, ["#52c5b2","#e4bc70","#73b6f4","#8795aa"]))
 st.markdown("""<style>
 [data-testid="stMetric"] {padding:0;}
+[data-testid="stHeadingWithActionElements"] h1 {font-size:1.875rem;font-weight:700;}
+[data-testid="stHeadingWithActionElements"] h2, [data-testid="stHeadingWithActionElements"] h3 {font-weight:600;}
+[data-testid="stAppDeployButton"] {display:none;}
+.kpi-card {background:#1c293c;border:1px solid #34445a;border-radius:10px;padding:16px;min-height:132px;}
+.kpi-label {font-size:14px;color:#b8c6d8;}
+.kpi-value {font-size:clamp(26px,3vw,38px);font-weight:700;color:#73b6f4;line-height:1.25;margin:8px 0;font-variant-numeric:tabular-nums;}
+.kpi-subject {font-size:16px;font-weight:600;color:#edf3fb;margin-bottom:3px;}
+.kpi-detail {font-size:13px;color:#b8c6d8;font-variant-numeric:tabular-nums;}
+[data-testid="stSidebar"] button {min-height:36px;}
 [data-testid="stSidebar"] a {color:#a4b5cb;text-decoration:none;}
 [data-testid="stSidebar"] a:hover {color:#73b6f4;}
 @media (max-width: 760px) { [data-testid="stHorizontalBlock"] {flex-wrap:wrap;} [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(100%, 260px);flex:1 1 260px;} }
@@ -62,11 +72,14 @@ def table_config(frame):
             cfg[col]=st.column_config.NumberColumn(format="localized")
     return cfg
 
-def metric_card(column, label, value, caption):
+def metric_card(column, label, value, caption, subject=""):
     with column:
-        with st.container(border=True):
-            st.metric(label,value)
-            st.caption(caption)
+        subject_html = f'<div class="kpi-subject">{escape(subject)}</div>' if subject else ""
+        st.markdown(
+            f'<div class="kpi-card"><div class="kpi-label">{escape(label)}</div>'
+            f'<div class="kpi-value">{escape(value)}</div>{subject_html}'
+            f'<div class="kpi-detail">{escape(caption)}</div></div>',
+            unsafe_allow_html=True)
 
 def detail(frame, filename):
     section("集計明細","detail")
@@ -111,7 +124,7 @@ def heatmap(x, dimension, m, key):
         st.caption("灰色：データなし、または分母がゼロ。")
 
 st.title("CPP活用状況分析")
-st.caption("サンプルデータ")
+st.sidebar.caption("データ：サンプル")
 st.sidebar.markdown("### 分析メニュー")
 if "analysis_page" not in st.session_state:
     st.session_state.analysis_page = "事業別分析"
@@ -158,7 +171,7 @@ if x.empty:
     st.info("対象データがありません。分析条件を変更してください。")
     st.stop()
 st.header(page)
-st.caption(f"事業：{'、'.join(b)} ｜ シーズン：{'、'.join(s)} ｜ 計画断面：{dates[0]:%Y/%m/%d} ～ {dates[1]:%Y/%m/%d}")
+st.caption(f"事業：{'、'.join(b)} ｜ シーズン：{'、'.join(s)} ｜ 対象断面：{dates[0]:%Y/%m/%d} ～ {dates[1]:%Y/%m/%d}")
 st.markdown("**:green[活用]：意思入れなし、かつ発注あり**")
 with st.expander("活用率の定義"):
     for m,(n,d) in METRICS.items():
@@ -173,11 +186,11 @@ if page=="部門別分析":
         valid=rank.dropna(subset=[m]).sort_values(m,ascending=False)
         n,d=METRICS[m]
         if valid.empty:
-            metric_card(c,NAMES[m]+"・最高","—","対象なし")
+            metric_card(c,"最高活用率・"+("個数ベース" if "個数" in m else "数量ベース"),"—","対象なし")
         else:
             top=valid.iloc[0]
             tied=valid.loc[valid[m].eq(top[m]),DEPARTMENT].astype(str)
-            metric_card(c,NAMES[m]+"・最高",f"{top[m]:.1%}","、".join(tied)+(f" ｜ {top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点") if len(tied)==1 else ""))
+            metric_card(c,"最高活用率・"+("個数ベース" if "個数" in m else "数量ベース"),f"{top[m]:.1%}",f"{top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点") if len(tied)==1 else "",subject="、".join(tied))
     section("部門別ランキング","ranking")
     order=st.segmented_control("並び順",["個別順位","共通順序"],default="個別順位",key="rank_order") or "個別順位"
     for c,m in zip(st.columns(2),metrics):
@@ -188,13 +201,13 @@ if page=="部門別分析":
             fig=px.bar(ordered,x=m,y=DEPARTMENT,orientation="h",hover_data=[n,d],labels=LABELS,
                 text=ordered[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),
                 color_discrete_sequence=["#73b6f4" if "個数" in m else "#52c5b2"])
-            fig.update_traces(textposition="auto",textfont_size=13)
+            fig.update_traces(textposition="auto",textfont_size=13,texttemplate="<b>%{text}</b>")
             fig.update_yaxes(autorange="reversed",title=None,showgrid=False,categoryorder="array",categoryarray=ordered[DEPARTMENT].tolist())
             fig.update_xaxes(range=[0,1],tickformat=".0%",title=None)
             chart(fig)
     fields=list(dict.fromkeys([DEPARTMENT]+[col for m in METRICS for col in [m,*METRICS[m]]]))
-    st.dataframe(rank.sort_values(metrics[0],ascending=False)[fields].rename(columns=LABELS),
-        hide_index=True,use_container_width=True,column_config={NAMES[m]:st.column_config.NumberColumn(format="percent") for m in METRICS})
+    rank_display=rank.sort_values(metrics[0],ascending=False)[fields].rename(columns=LABELS)
+    st.dataframe(rank_display,hide_index=True,use_container_width=True,column_config=table_config(rank_display))
     section("部門 × 計画断面","department-heat")
     m=metric_choice("department_heat_metric_"+scope,metrics)
     heatmap(x,DEPARTMENT,m,"department_labels")
@@ -225,7 +238,7 @@ fig=px.line(w.rename(columns=LABELS),x=LABELS[DATE],y=[LABELS[c] for c in fields
     color_discrete_sequence=["#a4b5cb","#73b6f4","#52c5b2","#e4bc70"])
 chart(fig)
 if basis=="数量ベース":
-    st.caption("計画数量と発注数量は異なる数量です。大小関係は保証されません。")
+    st.caption("計画数量・発注数量は別指標。")
 
 section("活用・非活用の内訳","composition")
 basis=st.segmented_control("集計基準",["個数ベース","数量ベース"],default="個数ベース",key="composition_basis") or "個数ベース"
@@ -266,7 +279,7 @@ for col,m in zip(st.columns(2),metrics):
         n,d=METRICS[m]
         fig=px.bar(c,x="bu_cd",y=m,color="yr_ssn",barmode="group",labels=LABELS,hover_data=[n,d],
             text=c[m].map(lambda v:f"{v:.1%}" if pd.notna(v) else ""),color_discrete_sequence=list(BUS.values()))
-        fig.update_traces(textposition="auto",textfont_size=13)
+        fig.update_traces(textposition="auto",textfont_size=13,texttemplate="<b>%{text}</b>")
         fig.update_yaxes(title="活用率")
         chart(fig,percent=True)
 detail(x,"usage_summary.csv")
