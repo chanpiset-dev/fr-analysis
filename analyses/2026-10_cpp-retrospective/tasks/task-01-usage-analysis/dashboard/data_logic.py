@@ -3,6 +3,8 @@ import pandas as pd
 
 DATE = "if_mt_oprn_date"
 KEYS = ["bu_cd", "yr_ssn", DATE]
+DEPARTMENT = "department_cd"
+DEPARTMENTS = ["MEN", "WOMEN", "KIDS", "BABY", "OTHER"]
 METRICS = {
     "発注あり・個数": ("utilized_count", "ordered_count"),
     "発注あり・数量": ("utilized_order_qty", "ordered_qty"),
@@ -25,10 +27,13 @@ def generate(seed=42):
                     q = int(rng.integers(100,5000))
                     rows.append((b,s,d,f"{s}-{i:03d}",manual,order,q,int(rng.integers(10,1000)) if order else 0))
     p = pd.DataFrame(rows,columns=KEYS+["sls_sum_id","plan_used","has_order","plan_qty","order_qty"])
+    p[DEPARTMENT] = p.sls_sum_id.str.rsplit("-", n=1).str[-1].astype(int).map(lambda i: DEPARTMENTS[i % len(DEPARTMENTS)])
     p["is_utilized"] = ~p.plan_used & p.has_order
     return p
 
-def summarize(p):
+def summarize(p, by_department=False):
+    if by_department and p[DEPARTMENT].isna().any():
+        raise ValueError("Missing department")
     if p.duplicated(["bu_cd", "sls_sum_id", DATE]).any():
         raise ValueError("Duplicate sales aggregation snapshot")
     if p[["plan_used","has_order","is_utilized","plan_qty","order_qty"]].isna().any().any():
@@ -43,7 +48,7 @@ def summarize(p):
         utilized_plan_qty=p.plan_qty.where(p.is_utilized,0),
         ordered_qty=p.order_qty.where(p.has_order,0),
         utilized_order_qty=p.order_qty.where(p.is_utilized,0))
-    return aggregate(x,KEYS)
+    return aggregate(x,KEYS + ([DEPARTMENT] if by_department else []))
 
 def aggregate(x, keys):
     cols=["total_count","ordered_count","utilized_count","unadjusted_count","total_plan_qty","unadjusted_plan_qty","utilized_plan_qty","ordered_qty","utilized_order_qty"]
