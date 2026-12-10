@@ -1,7 +1,13 @@
-# CPP Usage Dashboard
+# CPP Usage Analytics
 
-Streamlit prototype. Su/Wi, BU and weekly snapshot filters. Existing SQL unchanged.
+Synthetic Streamlit prototype. Existing SQL unchanged. Four provisional SQL metrics are recomputed from summed numerators and denominators. Seasons: 25Su, 25Wi, 26Su, 26Wi; business codes and season windows are illustrative. Weekly snapshots 2025-04-28 to 2026-09-28.
 
-The extended local package includes four trend charts, population trends, exclusive utilization categories and a BU × snapshot heatmap. Python tests: 9/9 passed locally; Streamlit browser execution not verified.
+```bash
+cd dashboard
+pip install -r requirements.txt
+python generate_dummy_data.py
+python -m pytest tests -q
+streamlit run app.py
+```
 
-Repository upload of the full application is pending; this README records the scope only.
+CSV generation is optional: app generates seeded data on startup. Includes 2×2 trend charts, season-dependent date bounds, population trends, exclusive four-category breakdown, and BU × snapshot heatmap. KPI totals count snapshot observations, not unique products across time. Multiple seasons are pooled by summing denominators and numerators. Nine tests reconstructed; execution of this reconstructed version and browser verification pending. Original ZIP is not copied byte-for-byte.
