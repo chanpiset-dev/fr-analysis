@@ -1,7 +1,9 @@
 -- BigQuery GoogleSQL
 -- 目的：活用率算出用データを作成する。
 -- 出力粒度：事業 × 販売集約 × 計画断面
--- 本番未承認の暫定SQL。
+-- 指標定義修正済みの本番未承認SQL。
+-- TODO: yr_ssn・department_cdを実マスタから一意に付与する。
+-- official_plan_qtyは未確認のためNULL。plan_qtyとの同義性確認後に置換する。
 -- TODO: 物理名・キー、有効発注、CPP連携対象、販売期間、
 --       マスタ参照時点、NULL・負数量、JOINの完全性を確認する。
 
@@ -164,7 +166,7 @@ plan_run_length AS (
 -- 目的：3条件のいずれかを満たす週を意思入れなしとする。
 -- 入力：plan_run_length
 -- 粒度：事業 × 販売集約 × 断面 × 販売週
--- 注意：plan_used は TRUE が意思入れあり。
+-- 注意：is_adjusted は TRUE が意思入れあり。
 -- ============================================================
 plan_weekly AS (
     SELECT
@@ -194,7 +196,7 @@ plan_weekly AS (
                 THEN FALSE
 
             ELSE TRUE
-        END AS plan_used  -- 意思入れありフラグ
+        END AS is_adjusted  -- 意思入れありフラグ
     FROM
         plan_run_length
 ),
@@ -214,14 +216,15 @@ plan_agg AS (
         if_mt_oprn_date,
 
         COUNT(*)                      AS plan_week_count,        -- 対象週数
-        COUNTIF(plan_used)            AS adjusted_week_count,    -- 意思入れあり週数
-        COUNTIF(NOT plan_used)        AS unadjusted_week_count,  -- 意思入れなし週数
+        COUNTIF(is_adjusted)            AS adjusted_week_count,    -- 意思入れあり週数
+        COUNTIF(NOT is_adjusted)        AS unadjusted_week_count,  -- 意思入れなし週数
         SAFE_DIVIDE(
-            COUNTIF(plan_used),
+            COUNTIF(is_adjusted),
             COUNT(*)
         )                             AS adjustment_rate,        -- 意思入れ率
-        LOGICAL_OR(plan_used)         AS plan_used,              -- 断面の意思入れ有無
-        SUM(sls_qty)                  AS plan_qty                -- 計画数量合計
+        LOGICAL_OR(is_adjusted)         AS is_adjusted,              -- 断面の意思入れ有無
+        SUM(sls_qty)                  AS plan_qty,               -- 計画数量合計
+        CAST(NULL AS NUMERIC)         AS official_plan_qty       -- TODO: 正式計画数量の取得元確定後に置換
     FROM
         plan_weekly
     GROUP BY
@@ -336,7 +339,7 @@ order_agg AS (
 
 -- ============================================================
 -- 14. 活用率算出用データ（usage_panel）
--- 目的：計画母集団を保持し、当週発注と活用有無を付与する。
+-- 目的：計画母集団を保持し、当週発注と意思入れ有無を独立して保持する。
 -- 入力：plan_agg、order_agg
 -- 粒度：事業 × 販売集約 × 断面
 -- TODO: 発注取得・紐付けの完全性確認後に未結合を発注なしと扱う。
@@ -356,21 +359,14 @@ usage_panel AS (
         plan.adjusted_week_count,
         plan.unadjusted_week_count,
         plan.adjustment_rate,
-        plan.plan_used,
+        plan.is_adjusted,
         plan.plan_qty,
+        plan.official_plan_qty,
 
         -- 発注側
         COALESCE(orders.order_qty, 0)         AS order_qty,
         COALESCE(orders.ordered_sku_count, 0) AS ordered_sku_count,
-        COALESCE(orders.has_order, FALSE)     AS has_order,
-
-        -- 活用：意思入れなし、かつ発注あり
-        CASE
-            WHEN NOT plan.plan_used
-                AND COALESCE(orders.has_order, FALSE)
-                THEN TRUE
-            ELSE FALSE
-        END AS is_utilized
+        COALESCE(orders.has_order, FALSE)     AS has_order
     FROM
         plan_agg AS plan
     LEFT JOIN
