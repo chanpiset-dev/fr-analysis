@@ -4,18 +4,23 @@ import plotly.express as px
 import plotly.graph_objects as go
 import pandas as pd
 import numpy as np
-from data_logic import generate, summarize, aggregate, METRICS, DATE, DEPARTMENT
+from data_logic import generate, summarize, aggregate, METRICS, DATE, DEPARTMENT, CATEGORY_KEYS
 
 st.set_page_config(page_title="CPP活用状況分析", layout="wide")
 BG, PANEL, INK, MUTED, GRID = "#111b2c", "#1c293c", "#edf3fb", "#a4b5cb", "#34445a"
 BUS = dict(zip(["UQJP","UQUS","UQKR","UQEU","UQAU"], ["#73b6f4","#52c5b2","#e4bc70","#b4a1e5","#df919f"]))
 NAMES = dict(zip(METRICS, ["発注あり（個数ベース）","発注あり（数量ベース）","全体（個数ベース）","全体（数量ベース）"]))
 LABELS = {"bu_cd":"事業","yr_ssn":"シーズン",DATE:"計画断面日",DEPARTMENT:"部門",
-    "total_count":"全対象件数","ordered_count":"発注あり件数","utilized_count":"活用件数",
-    "unadjusted_count":"意思入れなし件数","total_plan_qty":"全計画数量",
-    "unadjusted_plan_qty":"意思入れなし計画数量","utilized_plan_qty":"活用計画数量",
-    "ordered_qty":"全発注数量","utilized_order_qty":"活用発注数量", **NAMES}
-CATS = ["活用","意思入れあり・発注あり","意思入れなし・発注なし","意思入れあり・発注なし"]
+    "total_count":"全対象集約数","ordered_count":"発注あり集約数",
+    "unadjusted_count":"意思入れなし集約数",
+    "ordered_unadjusted_count":"発注あり・意思入れなし集約数",
+    "total_plan_qty":"全計画数量","unadjusted_plan_qty":"意思入れなし計画数量",
+    "ordered_plan_qty":"発注あり計画数量",
+    "ordered_unadjusted_plan_qty":"発注あり・意思入れなし計画数量", **NAMES}
+CATS = list(CATEGORY_KEYS)
+for label, key in CATEGORY_KEYS.items():
+    LABELS[f"{key}_count"] = label + "（集約数）"
+    LABELS[f"{key}_plan_qty"] = label + "（計画数量）"
 STATUS = dict(zip(CATS, ["#52c5b2","#e4bc70","#73b6f4","#8795aa"]))
 st.markdown("""<style>
 [data-testid="stMetric"] {padding:0;}
@@ -134,7 +139,7 @@ for name in ["事業別分析","部門別分析"]:
         st.session_state.analysis_page=name
         st.rerun()
 page=st.session_state.analysis_page
-sections = [("部門別ランキング","ranking"),("部門 × 計画断面","department-heat"),("集計明細","detail")] if page=="部門別分析" else [("全対象断面の活用率","overview"),("活用率の推移","trend"),("対象規模の推移","population"),("活用・非活用の内訳","composition"),("事業 × 計画断面","business-heat"),("事業・シーズン比較","comparison"),("集計明細","detail")]
+sections = [("部門別ランキング","ranking"),("部門 × 計画断面","department-heat"),("集計明細","detail")] if page=="部門別分析" else [("全対象断面の活用率","overview"),("活用率の推移","trend"),("対象規模の推移","population"),("意思入れ・発注状況の内訳","composition"),("事業 × 計画断面","business-heat"),("事業・シーズン比較","comparison"),("集計明細","detail")]
 st.sidebar.markdown("### ページ内目次")
 for label,anchor in sections:
     st.sidebar.markdown(f"[{label}](#{anchor})")
@@ -172,11 +177,11 @@ if x.empty:
     st.stop()
 st.header(page)
 st.caption(f"事業：{'、'.join(b)} ｜ シーズン：{'、'.join(s)} ｜ 対象断面：{dates[0]:%Y/%m/%d} ～ {dates[1]:%Y/%m/%d}")
-st.markdown("**:green[活用]：意思入れなし、かつ発注あり**")
+st.markdown("**:green[活用]：意思入れなし**")
 with st.expander("活用率の定義"):
     for m,(n,d) in METRICS.items():
         st.markdown(f"**{NAMES[m]}**：{LABELS[n]} / {LABELS[d]}")
-    st.caption("件数は販売集約×計画断面の延べ件数。複数断面・事業・シーズンの活用率は分子・分母をそれぞれ合算して算出。")
+    st.caption("集約数は販売集約×計画断面の延べ集約数。発注有無は評価母集団の条件。数量はすべて計画数量。複数断面・事業・シーズンの活用率は分子・分母をそれぞれ合算して算出。")
 
 if page=="部門別分析":
     scope=st.segmented_control("集計対象",["発注あり","全体"],default="発注あり",key="department_scope") or "発注あり"
@@ -190,7 +195,7 @@ if page=="部門別分析":
         else:
             top=valid.iloc[0]
             tied=valid.loc[valid[m].eq(top[m]),DEPARTMENT].astype(str)
-            metric_card(c,"最高活用率・"+("個数ベース" if "個数" in m else "数量ベース"),f"{top[m]:.1%}",f"{top[n]:,.0f} / {top[d]:,.0f} "+("件" if "個数" in m else "点") if len(tied)==1 else "",subject="、".join(tied))
+            metric_card(c,"最高活用率・"+("個数ベース" if "個数" in m else "数量ベース"),f"{top[m]:.1%}",f"{top[n]:,.0f} / {top[d]:,.0f} "+("集約" if "個数" in m else "点") if len(tied)==1 else "",subject="、".join(tied))
     section("部門別ランキング","ranking")
     order=st.segmented_control("並び順",["個別順位","共通順序"],default="個別順位",key="rank_order") or "個別順位"
     for c,m in zip(st.columns(2),metrics):
@@ -219,7 +224,7 @@ k=aggregate(x,[]).iloc[0]
 section("全対象断面の活用率","overview")
 for c,m in zip(st.columns(4),METRICS):
     n,d=METRICS[m]
-    metric_card(c,NAMES[m],f"{k[m]:.1%}" if pd.notna(k[m]) else "—",f"{k[n]:,.0f} / {k[d]:,.0f} {'件' if '個数' in m else '点'}")
+    metric_card(c,NAMES[m],f"{k[m]:.1%}" if pd.notna(k[m]) else "—",f"{k[n]:,.0f} / {k[d]:,.0f} {'集約' if '個数' in m else '点'}")
 trend=aggregate(x,[DATE,"bu_cd"])
 section("活用率の推移","trend")
 for i in range(0,4,2):
@@ -232,27 +237,19 @@ for i in range(0,4,2):
 w=aggregate(x,[DATE])
 section("対象規模の推移","population")
 basis=st.segmented_control("集計基準",["個数ベース","数量ベース"],default="個数ベース",key="population_basis") or "個数ベース"
-fields=["total_count","ordered_count","utilized_count"] if basis=="個数ベース" else ["total_plan_qty","ordered_qty","utilized_plan_qty","utilized_order_qty"]
+fields=["total_count","ordered_count","unadjusted_count","ordered_unadjusted_count"] if basis=="個数ベース" else ["total_plan_qty","ordered_plan_qty","unadjusted_plan_qty","ordered_unadjusted_plan_qty"]
 fig=px.line(w.rename(columns=LABELS),x=LABELS[DATE],y=[LABELS[c] for c in fields],
-    labels={"value":"件数" if basis=="個数ベース" else "数量（点）","variable":"区分"},
+    labels={"value":"集約数" if basis=="個数ベース" else "数量（点）","variable":"区分"},
     color_discrete_sequence=["#a4b5cb","#73b6f4","#52c5b2","#e4bc70"])
 chart(fig)
-if basis=="数量ベース":
-    st.caption("計画数量・発注数量は別指標。")
 
-section("活用・非活用の内訳","composition")
+section("意思入れ・発注状況の内訳","composition")
 basis=st.segmented_control("集計基準",["個数ベース","数量ベース"],default="個数ベース",key="composition_basis") or "個数ベース"
-if basis=="個数ベース":
-    amounts=w.set_index(DATE)[CATS]
-    unit="件"
-else:
-    # The four plan-quantity categories cannot be recovered from existing summary totals.
-    # Derive only this presentation breakdown from the same underlying sample rows.
-    raw=generate()
-    raw=raw[raw.bu_cd.isin(b)&raw.yr_ssn.isin(s)&raw[DATE].dt.date.between(*dates)]
-    category=np.select([raw.is_utilized,raw.plan_used & raw.has_order,~raw.plan_used & ~raw.has_order],CATS[:3],default=CATS[3])
-    amounts=raw.assign(category=category).pivot_table(index=DATE,columns="category",values="plan_qty",aggfunc="sum",fill_value=0).reindex(columns=CATS,fill_value=0)
-    unit="点"
+# 個数・数量とも同じ集計済みデータから内訳を取得する。
+suffix = "count" if basis == "個数ベース" else "plan_qty"
+amounts = w.set_index(DATE)[[f"{key}_{suffix}" for key in CATEGORY_KEYS.values()]]
+amounts.columns = CATS
+unit = "集約" if basis == "個数ベース" else "点"
 shares=amounts.div(amounts.sum(axis=1).replace(0,np.nan),axis=0)
 show=number_mode("composition_labels",len(shares),shares.size)
 fig=go.Figure()
@@ -261,11 +258,11 @@ for cat in CATS:
     fig.add_bar(x=shares.index,y=vals,name=cat,marker_color=STATUS[cat],
         customdata=amounts[cat],text=[f"{v:.0%}" if show and pd.notna(v) and v>=.05 else "" for v in vals],
         textposition="inside",textfont=dict(color=BG,size=10),
-        hovertemplate=cat+"<br>断面: %{x|%Y/%m/%d}<br>割合: %{y:.1%}<br>"+("件数" if unit=="件" else "計画数量")+": %{customdata:,.0f} "+unit+"<extra></extra>")
+        hovertemplate=cat+"<br>断面: %{x|%Y/%m/%d}<br>割合: %{y:.1%}<br>"+("集約数" if unit=="集約" else "計画数量")+": %{customdata:,.0f} "+unit+"<extra></extra>")
 fig.update_layout(barmode="stack",uniformtext_minsize=9,uniformtext_mode="hide",legend_traceorder="normal")
 fig.update_yaxes(title="割合")
 chart(fig,percent=True)
-st.caption("分母：各断面の"+("全対象件数" if unit=="件" else "全計画数量"))
+st.caption("分母：各断面の"+("全対象集約数" if unit=="集約" else "全計画数量"))
 section("事業 × 計画断面","business-heat")
 m=metric_choice("business_metric")
 heatmap(x,"bu_cd",m,"business_labels")
