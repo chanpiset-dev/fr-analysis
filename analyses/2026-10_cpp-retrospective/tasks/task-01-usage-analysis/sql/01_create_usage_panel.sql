@@ -3,7 +3,6 @@
 -- 出力粒度：事業 × 販売集約 × 計画断面
 -- 指標定義修正済みの本番未承認SQL。
 -- TODO: yr_ssn・department_cdを実マスタから一意に付与する。
--- official_plan_qtyは未確認のためNULL。plan_qtyとの同義性確認後に置換する。
 -- TODO: 物理名・キー、有効発注、CPP連携対象、販売期間、
 --       マスタ参照時点、NULL・負数量、JOINの完全性を確認する。
 
@@ -223,8 +222,7 @@ plan_agg AS (
             COUNT(*)
         )                             AS adjustment_rate,        -- 意思入れ率
         LOGICAL_OR(is_adjusted)         AS is_adjusted,              -- 断面の意思入れ有無
-        SUM(sls_qty)                  AS plan_qty,               -- 計画数量合計
-        CAST(NULL AS NUMERIC)         AS official_plan_qty       -- TODO: 正式計画数量の取得元確定後に置換
+        SUM(sls_qty)                  AS plan_qty                -- 計画数量合計
     FROM
         plan_weekly
     GROUP BY
@@ -361,7 +359,6 @@ usage_panel AS (
         plan.adjustment_rate,
         plan.is_adjusted,
         plan.plan_qty,
-        plan.official_plan_qty,
 
         -- 発注側
         COALESCE(orders.order_qty, 0)         AS order_qty,
