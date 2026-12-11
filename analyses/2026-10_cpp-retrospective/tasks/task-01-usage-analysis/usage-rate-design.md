@@ -2,6 +2,25 @@
 
 既存の [データ理解](data-understanding.md) と [原資料準拠設計](../../docs/cpp-retrospective.md) を補完する新規資料。今回のヒアリング結果を発注仕様に優先適用する。公開用の合成データのみ使用。SQLはBigQuery Standard SQLの例であり実環境未実行。
 
+## 承認済み修正設計（2026-12-11、未実装）
+
+元資料3-2を採用。意思入れなしを共通基準とし、発注有無は母集団の条件とする。01の `plan_used` はTRUEの意味を維持して `is_adjusted` に改名し、共通判定としての `is_utilized` は削除する。01はユーザー担当。週別OR条件・断面LOGICAL_OR・発注判定は今回変更しない。計画基準LEFT JOINと事業×販売集約×断面の一意性を維持する。yr_ssn、department_cdを保持し、official_plan_qtyの取得元を確認する。plan_qtyと同義と確認できれば別カラム不要。未確認の代用で本番指標を公開しない。
+
+02の候補粒度は事業×イヤーシーズン×部門×断面。以下の加算可能な分子分母を保持する。
+
+| 指標 | 分子 | 分母 | 率カラム（維持） |
+|---|---|---|---|
+| 全体・個数 | unadjusted_count | total_count | overall_count_usage_rate |
+| 発注あり・個数 | ordered_unadjusted_count | ordered_count | ordered_count_usage_rate |
+| 全体・数量 | unadjusted_plan_qty | total_plan_qty | overall_qty_usage_rate |
+| 発注あり・数量 | ordered_unadjusted_official_plan_qty | ordered_official_plan_qty | ordered_qty_usage_rate |
+
+分母0はNULL/NaN。率の平均は禁止。発注数量は発注判定・診断用であり率の重みではない。4分類（意思入れなし/あり×発注あり/なし）の個数と計画数量を保持し、全体との一致を検証する。内訳の数量はplan_qtyであり、正式計画数量が異なる場合は発注あり数量率を直接読み取れない。StreamlitはMETRICS、集計・KPI・推移・比較・ランキング・ヒートマップ・明細CSVを同期し、内訳を「意思入れ・発注状況の内訳」とする。本番ではダミー直接参照を除去する。既存UI/UXを維持する。
+
+合成例 A/B/C/D（意思入れなし・発注あり／意思入れあり・発注あり／意思入れなし・発注なし／意思入れあり・発注なし）、計画数量200/400/100/300、正式計画数量は同値と仮定、発注数量270/80/0/0。期待値は全体個数50%、発注あり個数50%、全体数量30%、発注あり数量33.33%。SQL/Python突合、分母0、4分類合計、再集計、一意性を検証する。
+
+段階別承認を維持：Phase 1 ユーザー作成01の契約確認 → Phase 2 設定化 → Phase 3 02の集計・実行結果レビュー → Phase 4 Streamlit → Phase 5 GCP。各完了時に停止し明示承認を待つ。デプロイ前にも承認を得る。今回の更新は文書のみで、既存実装は旧定義のまま。
+
 ## 1. 目的・分析仕様
 
 事業・販売集約・計画断面ごとに意思入れと当週発注の有無を判定し、4種類の活用率を算出する。
@@ -247,7 +266,7 @@ erDiagram
         string bu_cd PK "事業"
         string sls_sum_id PK "販売集約ID"
         date if_mt_oprn_date PK "計画断面週(月曜)"
-        bool plan_used "意思入れ有無"
+        bool is_adjusted "意思入れ有無"
         numeric sls_qty "計画数量"
     }
 
@@ -263,7 +282,7 @@ erDiagram
         string bu_cd PK "事業"
         string sls_sum_id PK "販売集約ID"
         date if_mt_oprn_date PK "計画断面日"
-        bool plan_used "意思入れ有無"
+        bool is_adjusted "意思入れ有無"
         bool has_order "発注有無"
         numeric sls_qty "計画数量"
     }
@@ -424,13 +443,13 @@ SELECT bu_cd, sls_sum_id, if_mt_oprn_date AS snapshot_date,
   COUNT(*) AS target_weeks,
   COUNTIF(has_manual_adjustment) AS adjusted_weeks,
   SAFE_DIVIDE(COUNTIF(has_manual_adjustment),COUNT(*)) AS adjustment_rate,
-  COUNTIF(has_manual_adjustment)=0 AS used,
+  COUNTIF(has_manual_adjustment)>0 AS is_adjusted,
   SUM(sls_qty) AS plan_qty
 FROM weekly_adjustment
 GROUP BY bu_cd,sls_sum_id,snapshot_date;
 ```
 
-| 集約 | 意思入れ週数 | 意思入れ率 | 活用 | 計画数量 |
+| 集約 | 意思入れ週数 | 意思入れ率 | 意思入れなし | 計画数量 |
 |---|---:|---:|---|---:|
 | A | 0/4 | 0% | あり | 200 |
 | B | 1/4 | 25% | なし | 400 |
@@ -520,12 +539,12 @@ ASSERT (SELECT COUNT(*) FROM usage_panel)
 
 全行事業B01・断面1/4。
 
-| 集約 | 活用あり | 発注あり | 計画数量 | 発注数量 |
+| 集約 | is_adjusted（意思入れあり） | 発注あり | 計画数量 | 発注数量 |
 |---|---|---|---:|---:|
-| A | TRUE | TRUE | 200 | 270 |
-| B | FALSE | TRUE | 400 | 80 |
-| C | TRUE | FALSE | 100 | 0 |
-| D | FALSE | FALSE | 300 | 0 |
+| A | FALSE | TRUE | 200 | 270 |
+| B | TRUE | TRUE | 400 | 80 |
+| C | FALSE | FALSE | 100 | 0 |
+| D | TRUE | FALSE | 300 | 0 |
 
 ## 6. 活用率の計算
 
@@ -533,10 +552,10 @@ ASSERT (SELECT COUNT(*) FROM usage_panel)
 
 | 指標 | 計算式（分子 / 分母） | 合成例 |
 |---|---|---|
-| 全体・件数 | 活用あり集約数 / 全対象集約数 | 2/4 = 50% |
-| 全体・数量 | 活用あり計画数量 / 全対象計画数量 | 300/1000 = 30% |
-| 発注あり・件数 | 発注ありかつ活用あり集約数 / 発注あり集約数 | 1/2 = 50% |
-| 発注あり・数量 | 発注ありかつ活用あり正式計画数量 / 発注あり正式計画数量 | 200/600 = 33.33% |
+| 全体・件数 | 意思入れなし集約数 / 全対象集約数 | 2/4 = 50% |
+| 全体・数量 | 意思入れなし計画数量 / 全対象計画数量 | 300/1000 = 30% |
+| 発注あり・件数 | 発注ありかつ意思入れなし集約数 / 発注あり集約数 | 1/2 = 50% |
+| 発注あり・数量 | 発注ありかつ意思入れなし正式計画数量 / 発注あり正式計画数量 | 200/600 = 33.33% |
 
 正式計画数量と sls_qty の合計が同じという合成例の仮定で④を計算。異なる場合は正式計画数量の取得が必要。
 
@@ -549,13 +568,13 @@ CREATE TEMP TABLE usage_summary AS
 WITH totals AS (
   SELECT bu_cd,snapshot_date,
     COUNT(*) AS total_n,
-    COUNTIF(used) AS used_n,
+    COUNTIF(NOT is_adjusted) AS used_n,
     SUM(plan_qty) AS total_qty,
-    SUM(IF(used,plan_qty,0)) AS used_qty,
+    SUM(IF(NOT is_adjusted,plan_qty,0)) AS used_qty,
     COUNTIF(has_order) AS ordered_n,
-    COUNTIF(has_order AND used) AS ordered_used_n,
+    COUNTIF(has_order AND NOT is_adjusted) AS ordered_used_n,
     SUM(IF(has_order,plan_qty,0)) AS ordered_plan_qty,
-    SUM(IF(has_order AND used,plan_qty,0)) AS ordered_used_plan_qty
+    SUM(IF(has_order AND NOT is_adjusted,plan_qty,0)) AS ordered_used_plan_qty
   FROM usage_panel
   GROUP BY bu_cd,snapshot_date
 )
@@ -641,7 +660,7 @@ flowchart TD
 | target_weeks | INT64 | 不可 | 対象販売週数。期待週数と一致すること |
 | adjusted_weeks | INT64 | 不可 | 意思入れあり週数 |
 | adjustment_rate | FLOAT64 | 不可 | adjusted_weeks / target_weeks |
-| used | BOOL | 不可 | 暫定閾値による活用判定 |
+| is_adjusted | BOOL | 不可 | TRUEは意思入れあり（断面判定） |
 | plan_qty | NUMERIC | 不可 | 対象週のsls_qty合計 |
 | official_plan_qty | NUMERIC | 確認中 | 正式計画数量。取得元確定後に追加・設定 |
 | has_order | BOOL | 不可 | 発注数量合計が正 |
