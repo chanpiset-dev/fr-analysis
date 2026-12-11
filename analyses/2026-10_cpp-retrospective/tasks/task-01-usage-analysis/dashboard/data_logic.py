@@ -6,11 +6,23 @@ KEYS = ["bu_cd", "yr_ssn", DATE]
 DEPARTMENT = "department_cd"
 DEPARTMENTS = ["MEN", "WOMEN", "KIDS", "BABY", "OTHER"]
 METRICS = {
-    "発注あり・個数": ("utilized_count", "ordered_count"),
-    "発注あり・数量": ("utilized_order_qty", "ordered_qty"),
-    "全体・個数": ("utilized_count", "total_count"),
-    "全体・数量": ("utilized_plan_qty", "total_plan_qty"),
+    "発注あり・個数": ("ordered_unadjusted_count", "ordered_count"),
+    "発注あり・数量": ("ordered_unadjusted_plan_qty", "ordered_plan_qty"),
+    "全体・個数": ("unadjusted_count", "total_count"),
+    "全体・数量": ("unadjusted_plan_qty", "total_plan_qty"),
 }
+# SQL 02と同じ4分類。個数・計画数量を加算可能な形で保持する。
+CATEGORY_KEYS = {
+    "意思入れなし・発注あり": "unadjusted_ordered",
+    "意思入れあり・発注あり": "adjusted_ordered",
+    "意思入れなし・発注なし": "unadjusted_unordered",
+    "意思入れあり・発注なし": "adjusted_unordered",
+}
+ADDITIVE = list(dict.fromkeys(
+    [col for pair in METRICS.values() for col in pair]
+    + [f"{key}_{suffix}" for key in CATEGORY_KEYS.values()
+       for suffix in ("count", "plan_qty")]
+))
 def generate(seed=42):
     rng = np.random.default_rng(seed)
     rows = []
@@ -26,9 +38,8 @@ def generate(seed=42):
                     order = rng.random() < .65
                     q = int(rng.integers(100,5000))
                     rows.append((b,s,d,f"{s}-{i:03d}",manual,order,q,int(rng.integers(10,1000)) if order else 0))
-    p = pd.DataFrame(rows,columns=KEYS+["sls_sum_id","plan_used","has_order","plan_qty","order_qty"])
+    p = pd.DataFrame(rows,columns=KEYS+["sls_sum_id","is_adjusted","has_order","plan_qty","order_qty"])
     p[DEPARTMENT] = p.sls_sum_id.str.rsplit("-", n=1).str[-1].astype(int).map(lambda i: DEPARTMENTS[i % len(DEPARTMENTS)])
-    p["is_utilized"] = ~p.plan_used & p.has_order
     return p
 
 def summarize(p, by_department=False):
@@ -36,29 +47,38 @@ def summarize(p, by_department=False):
         raise ValueError("Missing department")
     if p.duplicated(["bu_cd", "sls_sum_id", DATE]).any():
         raise ValueError("Duplicate sales aggregation snapshot")
-    if p[["plan_used","has_order","is_utilized","plan_qty","order_qty"]].isna().any().any():
+    if p[["is_adjusted", "has_order", "plan_qty", "order_qty"]].isna().any().any():
         raise ValueError("Missing required values")
-    if not p.is_utilized.eq(~p.plan_used & p.has_order).all():
-        raise ValueError("Inconsistent utilization flags")
-    if (p[["plan_qty","order_qty"]] < 0).any().any():
+    if (p[["plan_qty", "order_qty"]] < 0).any().any():
         raise ValueError("Negative quantity")
-    x=p.assign(total_count=1, ordered_count=p.has_order.astype(int),
-        utilized_count=p.is_utilized.astype(int), unadjusted_count=(~p.plan_used).astype(int),
-        total_plan_qty=p.plan_qty, unadjusted_plan_qty=p.plan_qty.where(~p.plan_used,0),
-        utilized_plan_qty=p.plan_qty.where(p.is_utilized,0),
-        ordered_qty=p.order_qty.where(p.has_order,0),
-        utilized_order_qty=p.order_qty.where(p.is_utilized,0))
-    return aggregate(x,KEYS + ([DEPARTMENT] if by_department else []))
+
+    # 意思入れ判定と発注有無を独立して扱う。
+    unadjusted = ~p.is_adjusted
+    ordered = p.has_order
+    both = unadjusted & ordered
+    x = p.assign(
+        total_count=1,
+        unadjusted_count=unadjusted.astype(int),
+        ordered_count=ordered.astype(int),
+        ordered_unadjusted_count=both.astype(int),
+        total_plan_qty=p.plan_qty,
+        unadjusted_plan_qty=p.plan_qty.where(unadjusted, 0),
+        ordered_plan_qty=p.plan_qty.where(ordered, 0),
+        ordered_unadjusted_plan_qty=p.plan_qty.where(both, 0),
+    )
+    # 4分類は排他的かつ網羅的。数量はすべてplan_qty。
+    masks = [both, p.is_adjusted & ordered,
+             unadjusted & ~ordered, p.is_adjusted & ~ordered]
+    for key, mask in zip(CATEGORY_KEYS.values(), masks):
+        x[f"{key}_count"] = mask.astype(int)
+        x[f"{key}_plan_qty"] = p.plan_qty.where(mask, 0)
+    return aggregate(x, KEYS + ([DEPARTMENT] if by_department else []))
 
 def aggregate(x, keys):
-    cols=["total_count","ordered_count","utilized_count","unadjusted_count","total_plan_qty","unadjusted_plan_qty","utilized_plan_qty","ordered_qty","utilized_order_qty"]
-    y=x.groupby(keys,as_index=False)[cols].sum() if keys else pd.DataFrame([x[cols].sum()])
-    for name,(n,d) in METRICS.items():
-        y[name]=y[n].div(y[d].replace(0,np.nan))
-    y["活用"]=y.utilized_count
-    y["意思入れあり・発注あり"]=y.ordered_count-y.utilized_count
-    y["意思入れなし・発注なし"]=y.unadjusted_count-y.utilized_count
-    y["意思入れあり・発注なし"]=y.total_count-y.ordered_count-y.unadjusted_count+y.utilized_count
+    # 率の平均ではなく、分子・分母を合算して再計算する。
+    y = x.groupby(keys, as_index=False)[ADDITIVE].sum() if keys else pd.DataFrame([x[ADDITIVE].sum()])
+    for name, (n, d) in METRICS.items():
+        y[name] = y[n].div(y[d].replace(0, np.nan))
     return y
 
 def heatmap_matrix(x, metric):
